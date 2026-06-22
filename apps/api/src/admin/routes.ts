@@ -1,5 +1,5 @@
 import os from "os";
-import { statfs } from "fs/promises";
+import { statfs, stat } from "fs/promises";
 import { dirname } from "path";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { getSession } from "../auth/sessionStore.js";
@@ -897,6 +897,31 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       disk = null;  // statfs unsupported / path missing — frontend hides the cell
     }
 
+    // SQLite size (main file + WAL + SHM), table count and total row count.
+    let database: { sizeMb: number; tableCount: number; totalRows: number } | null = null;
+    try {
+      const dbPath = getDbPath();
+      let bytes = 0;
+      for (const suffix of ["", "-wal", "-shm"]) {
+        try { bytes += (await stat(dbPath + suffix)).size; } catch { /* WAL/SHM may be absent */ }
+      }
+      const tables = db.prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+      ).all() as { name: string }[];
+      let totalRows = 0;
+      for (const t of tables) {
+        // table names come from sqlite_master (no user input) — safe to interpolate, quoted
+        totalRows += (db.prepare(`SELECT COUNT(*) AS n FROM "${t.name}"`).get() as { n: number }).n;
+      }
+      database = {
+        sizeMb: Math.round((bytes / 1024 / 1024) * 10) / 10,
+        tableCount: tables.length,
+        totalRows,
+      };
+    } catch {
+      database = null;
+    }
+
     // Data counters from SQLite
     const authorCount = (db.prepare("SELECT COUNT(*) AS n FROM vb_post_scan_log").get() as { n: number })?.n ?? 0;
     const postCount   = (db.prepare("SELECT COUNT(*) AS n FROM vb_posts").get() as { n: number })?.n ?? 0;
@@ -954,6 +979,7 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
         eligibleCount,
         wouldVoteToday,
       },
+      database,
     };
   });
 }

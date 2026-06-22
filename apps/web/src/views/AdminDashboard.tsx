@@ -484,7 +484,7 @@ function SystemMetricsWidget({ token }: { token: string }) {
   if (error) return <div style={{ ...card, color: C.err, fontSize: "0.8rem" }}>System-Metriken nicht verfügbar</div>;
   if (!metrics) return <div style={{ ...card, color: C.dim, fontSize: "0.8rem" }}>Lade Metriken…</div>;
 
-  const { system, scanner, blockchain, data } = metrics;
+  const { system, scanner, blockchain, data, database } = metrics;
   const cpuColor  = system.cpu.loadPct1 > 80 ? C.err : system.cpu.loadPct1 > 50 ? C.warn : C.ok;
   const ramColor  = system.memory.usedPct > 85 ? C.err : system.memory.usedPct > 65 ? C.warn : C.ok;
   const diskColor = system.disk
@@ -497,7 +497,7 @@ function SystemMetricsWidget({ token }: { token: string }) {
     <div style={{ ...card, padding: "0.85rem 1rem" }}>
       <p style={{ ...lbl, margin: "0 0 0.75rem" }}>System Metrics <span style={{ color: C.dim, fontWeight: 400, textTransform: "none", letterSpacing: 0, fontSize: "0.68rem" }}>· aktualisiert alle 30s</span></p>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "1rem 1.5rem" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: "1rem 1.5rem" }}>
 
         {/* Column 1: System */}
         <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
@@ -586,6 +586,27 @@ function SystemMetricsWidget({ token }: { token: string }) {
           <MetricCell label="Posts (DB)" value={String(data.postCount)} color={C.ok} />
           <MetricCell label="Eligible Posts" value={String(data.eligibleCount)} color={C.ok} />
           <MetricCell label="Would Votes (24h)" value={String(data.wouldVoteToday)} color={C.info} />
+        </div>
+
+        {/* Column 5: Database */}
+        <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+          <div style={{ ...lbl, color: C.purple, marginBottom: "0.1rem" }}>Datenbank</div>
+          <MetricCell
+            label="SQLite Größe"
+            value={database ? `${database.sizeMb} MB` : "n/a"}
+            sub={database ? "inkl. WAL/SHM" : "nicht verfügbar"}
+            color={C.purple}
+          />
+          <MetricCell
+            label="Tabellen"
+            value={database ? String(database.tableCount) : "n/a"}
+            color={C.purple}
+          />
+          <MetricCell
+            label="Zeilen gesamt"
+            value={database ? database.totalRows.toLocaleString("de-DE") : "n/a"}
+            color={C.purple}
+          />
         </div>
 
       </div>

@@ -1765,6 +1765,11 @@ export interface SystemMetrics {
     eligibleCount:  number;
     wouldVoteToday: number;
   };
+  database: {
+    sizeMb:     number;
+    tableCount: number;
+    totalRows:  number;
+  } | null;
 }
 
 export async function fetchSystemMetrics(token: string): Promise<SystemMetrics> {
