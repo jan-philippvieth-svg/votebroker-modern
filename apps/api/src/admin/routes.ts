@@ -999,6 +999,10 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
     let database: {
       sizeMb: number; tableCount: number; totalRows: number;
       postCount: number; authorCount: number; weekAgo: DbSnapshot | null;
+      growth: {
+        spanDays: number; fromDate: string;
+        sizeMbPerDay: number; rowsPerDay: number; postsPerDay: number; authorsPerDay: number;
+      } | null;
     } | null = null;
 
     // Data counters from SQLite (also reused for database growth deltas below)
@@ -1020,7 +1024,10 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
         totalRows += (db.prepare(`SELECT COUNT(*) AS n FROM "${t.name}"`).get() as { n: number }).n;
       }
 
-      // Closest daily snapshot that is at least 7 days old → growth baseline.
+      const sizeMb = Math.round((bytes / 1024 / 1024) * 10) / 10;
+      type SnapRow = { date_str: string; size_mb: number; total_rows: number; post_count: number; author_count: number; age_days: number };
+
+      // Closest daily snapshot that is at least 7 days old → exact 7-day delta.
       const snap = db.prepare(`
         SELECT date_str, size_mb, total_rows, post_count, author_count,
                CAST(julianday('now') - julianday(date_str) AS REAL) AS age_days
@@ -1028,10 +1035,30 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
         WHERE julianday('now') - julianday(date_str) >= 7
         ORDER BY date_str DESC
         LIMIT 1
-      `).get() as { size_mb: number; total_rows: number; post_count: number; author_count: number; age_days: number } | undefined;
+      `).get() as SnapRow | undefined;
+
+      // Oldest available snapshot → daily-average growth rate. Unlike the 7-day
+      // delta this lights up as soon as a second day of history exists (≥0.5d
+      // span guards against dividing by a near-zero interval on the first day).
+      const oldest = db.prepare(`
+        SELECT date_str, size_mb, total_rows, post_count, author_count,
+               CAST(julianday('now') - julianday(date_str) AS REAL) AS age_days
+        FROM vb_db_metrics_history
+        ORDER BY date_str ASC
+        LIMIT 1
+      `).get() as SnapRow | undefined;
+
+      const growth = oldest && oldest.age_days >= 0.5 ? {
+        spanDays:      Math.round(oldest.age_days * 10) / 10,
+        fromDate:      oldest.date_str,
+        sizeMbPerDay:  Math.round(((sizeMb      - oldest.size_mb)      / oldest.age_days) * 100) / 100,
+        rowsPerDay:    Math.round( (totalRows   - oldest.total_rows)   / oldest.age_days),
+        postsPerDay:   Math.round(((postCount   - oldest.post_count)   / oldest.age_days) * 10) / 10,
+        authorsPerDay: Math.round(((authorCount - oldest.author_count) / oldest.age_days) * 10) / 10,
+      } : null;
 
       database = {
-        sizeMb: Math.round((bytes / 1024 / 1024) * 10) / 10,
+        sizeMb,
         tableCount: tables.length,
         totalRows,
         postCount,
@@ -1043,6 +1070,7 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
           authorCount: snap.author_count,
           ageDays:     Math.round(snap.age_days * 10) / 10,
         } : null,
+        growth,
       };
     } catch {
       database = null;

@@ -1802,6 +1802,16 @@ export interface SystemMetrics {
       authorCount: number;
       ageDays:     number;
     } | null;
+    // Daily-average growth over the oldest available snapshot's span. Lights up
+    // as soon as a second day of history exists (≥0.5d span); null before that.
+    growth: {
+      spanDays:      number;
+      fromDate:      string;
+      sizeMbPerDay:  number;
+      rowsPerDay:    number;
+      postsPerDay:   number;
+      authorsPerDay: number;
+    } | null;
   } | null;
 }
 

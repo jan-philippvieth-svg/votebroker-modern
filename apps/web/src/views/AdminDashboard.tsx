@@ -496,6 +496,9 @@ function SystemMetricsWidget({ token }: { token: string }) {
   // Weekly growth deltas vs. the closest daily snapshot ≥7 days old. Null until
   // the dbMetricsSampler has built up a week of history.
   const wk = database?.weekAgo ?? null;
+  // Daily-average growth over the oldest available snapshot — lights up after the
+  // second sampled day, long before a full week of history exists.
+  const gr = database?.growth ?? null;
   const fmtDelta = (now: number, then: number, unit: string): string => {
     const d = Math.round((now - then) * 10) / 10;
     const sign = d >= 0 ? "+" : "";
@@ -605,7 +608,11 @@ function SystemMetricsWidget({ token }: { token: string }) {
           <MetricCell
             label="SQLite Größe"
             value={database ? `${database.sizeMb} MB` : "n/a"}
-            sub={database ? (wk ? fmtDelta(database.sizeMb, wk.sizeMb, "MB") : "inkl. WAL/SHM") : "nicht verfügbar"}
+            sub={database
+              ? (wk ? fmtDelta(database.sizeMb, wk.sizeMb, "MB")
+                 : gr ? `Ø ${gr.sizeMbPerDay >= 0 ? "+" : ""}${gr.sizeMbPerDay} MB/Tag`
+                 : "inkl. WAL/SHM · Wachstum ab morgen")
+              : "nicht verfügbar"}
             color={C.purple}
           />
           <MetricCell
@@ -616,7 +623,11 @@ function SystemMetricsWidget({ token }: { token: string }) {
           <MetricCell
             label="Zeilen gesamt"
             value={database ? database.totalRows.toLocaleString("de-DE") : "n/a"}
-            sub={database && wk ? fmtDelta(database.totalRows, wk.totalRows, "") : undefined}
+            sub={database
+              ? (wk ? fmtDelta(database.totalRows, wk.totalRows, "")
+                 : gr ? `Ø ${gr.rowsPerDay >= 0 ? "+" : ""}${gr.rowsPerDay.toLocaleString("de-DE")}/Tag`
+                 : undefined)
+              : undefined}
             color={C.purple}
           />
         </div>
@@ -631,6 +642,17 @@ function SystemMetricsWidget({ token }: { token: string }) {
           <span style={tagStyle(C.ok)}>{fmtDelta(data.authorCount, wk.authorCount, "Autoren")}</span>
           <span style={tagStyle(C.info)}>{fmtDelta(database.totalRows, wk.totalRows, "Rows")}</span>
           <span style={tagStyle(C.purple)}>{fmtDelta(database.sizeMb, wk.sizeMb, "MB SQLite")}</span>
+        </div>
+      )}
+
+      {/* Daily-average growth — appears after the second sampled day, before a full week. */}
+      {database && gr && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center", marginTop: "0.6rem" }}>
+          <span style={{ ...lbl, marginRight: "0.2rem" }}>Ø Wachstum/Tag <span style={{ color: C.dim, fontWeight: 400 }}>(seit {gr.spanDays}d)</span></span>
+          <span style={tagStyle(C.ok)}>{`${gr.postsPerDay >= 0 ? "+" : ""}${gr.postsPerDay}/Tag Posts`}</span>
+          <span style={tagStyle(C.ok)}>{`${gr.authorsPerDay >= 0 ? "+" : ""}${gr.authorsPerDay}/Tag Autoren`}</span>
+          <span style={tagStyle(C.info)}>{`${gr.rowsPerDay >= 0 ? "+" : ""}${gr.rowsPerDay.toLocaleString("de-DE")}/Tag Rows`}</span>
+          <span style={tagStyle(C.purple)}>{`${gr.sizeMbPerDay >= 0 ? "+" : ""}${gr.sizeMbPerDay}/Tag MB`}</span>
         </div>
       )}
     </div>
