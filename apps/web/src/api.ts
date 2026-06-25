@@ -1558,6 +1558,26 @@ export interface ShadowOutcomes {
   bestMissed: ShadowMissedPost[];
   avgByDecision: Record<string, { avgPayout: number | null; n: number }>;
   v4?: ShadowV4;   // research model, side-by-side; absent/empty until v4 runs in prod
+  // Research timeline — how far the resolver is from producing new ground truth.
+  timeline?: {
+    resolved: number;
+    pending:  number;
+    missing:  number;
+    error:    number;
+    buckets:  { lt24h: number; d1_3: number; d3_5: number; d5_7: number; gt7d: number };
+    oldestPendingHours:  number | null;
+    nextResolutionHours: number | null;
+    windowHours: number;
+  };
+  // Data Readiness — how "ML-ready" the resolved training corpus is.
+  readiness?: {
+    resolved:       number;
+    pending:        number;
+    score:          number;   // 0–100, resolved / target capped at 100
+    targetResolved: number;
+    coverageDays:   number;
+    benchmarkReady: boolean;
+  };
 }
 
 export async function fetchShadowOutcomes(
@@ -1766,9 +1786,20 @@ export interface SystemMetrics {
     wouldVoteToday: number;
   };
   database: {
-    sizeMb:     number;
-    tableCount: number;
-    totalRows:  number;
+    sizeMb:      number;
+    tableCount:  number;
+    totalRows:   number;
+    postCount:   number;
+    authorCount: number;
+    // Closest daily snapshot ≥7 days old, for weekly growth deltas. Null until
+    // the dbMetricsSampler has accumulated at least a week of history.
+    weekAgo: {
+      sizeMb:      number;
+      totalRows:   number;
+      postCount:   number;
+      authorCount: number;
+      ageDays:     number;
+    } | null;
   } | null;
 }
 

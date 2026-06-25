@@ -14,6 +14,7 @@ import { startDailyFeePostScheduler, runDailyFeePost } from "./jobs/dailyFeePost
 import { startDailyDevlogScheduler, generateDevlogDraft } from "./jobs/dailyDevlog.js";
 import { startVpSampler } from "./jobs/vpSampler.js";
 import { startPriceSampler } from "./jobs/priceSampler.js";
+import { startDbMetricsSampler } from "./jobs/dbMetricsSampler.js";
 import { startWhaleEnrichment } from "./jobs/whaleEnrichment.js";
 import { startPayoutSync } from "./jobs/payoutSync.js";
 import { startSignalCompute } from "./jobs/signalCompute.js";
@@ -104,6 +105,7 @@ setTimeout(() => {
   startPostScanner(log);   // must start before other scanners — warms vb_posts for DB-first reads
   startVpSampler(log);
   startPriceSampler(log);
+  startDbMetricsSampler(log);
   startWhaleEnrichment(log);
   startCopilotShadow(log);
   startShadowOutcomeResolver(log);

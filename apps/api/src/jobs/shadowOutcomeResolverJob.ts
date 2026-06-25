@@ -20,8 +20,10 @@ const RUN_HOUR_UTC   = 6;
 const RUN_MINUTE_UTC = 0;
 const RATE_MS        = 150;
 const BATCH_LIMIT    = 300;
-// Require 7 days + 12 hours to be safely past payout
-const MIN_AGE_HOURS  = 7 * 24 + 12;
+// Require 7 days + 12 hours to be safely past payout. Exported so the admin
+// research timeline can compute resolution ETAs against the exact same window.
+export const RESOLUTION_WINDOW_HOURS = 7 * 24 + 12;
+const MIN_AGE_HOURS  = RESOLUTION_WINDOW_HOURS;
 
 let _timer:   ReturnType<typeof setTimeout> | null = null;
 let _running  = false;

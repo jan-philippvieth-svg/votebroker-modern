@@ -493,6 +493,15 @@ function SystemMetricsWidget({ token }: { token: string }) {
   const hitColor  = blockchain.cacheHitRate > 60 ? C.ok : blockchain.cacheHitRate > 30 ? C.warn : C.err;
   const rpcColor  = blockchain.rpcCallsPerMin > 10 ? C.err : blockchain.rpcCallsPerMin > 5 ? C.warn : C.ok;
 
+  // Weekly growth deltas vs. the closest daily snapshot ≥7 days old. Null until
+  // the dbMetricsSampler has built up a week of history.
+  const wk = database?.weekAgo ?? null;
+  const fmtDelta = (now: number, then: number, unit: string): string => {
+    const d = Math.round((now - then) * 10) / 10;
+    const sign = d >= 0 ? "+" : "";
+    return `${sign}${d.toLocaleString("de-DE")}${unit ? " " + unit : ""} / 7d`;
+  };
+
   return (
     <div style={{ ...card, padding: "0.85rem 1rem" }}>
       <p style={{ ...lbl, margin: "0 0 0.75rem" }}>System Metrics <span style={{ color: C.dim, fontWeight: 400, textTransform: "none", letterSpacing: 0, fontSize: "0.68rem" }}>· aktualisiert alle 30s</span></p>
@@ -582,8 +591,10 @@ function SystemMetricsWidget({ token }: { token: string }) {
         {/* Column 4: Data */}
         <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
           <div style={{ ...lbl, color: C.ok, marginBottom: "0.1rem" }}>Daten</div>
-          <MetricCell label="Authors" value={String(data.authorCount)} color={C.ok} />
-          <MetricCell label="Posts (DB)" value={String(data.postCount)} color={C.ok} />
+          <MetricCell label="Authors" value={String(data.authorCount)} color={C.ok}
+            sub={wk ? fmtDelta(data.authorCount, wk.authorCount, "") : undefined} />
+          <MetricCell label="Posts (DB)" value={String(data.postCount)} color={C.ok}
+            sub={wk ? fmtDelta(data.postCount, wk.postCount, "") : undefined} />
           <MetricCell label="Eligible Posts" value={String(data.eligibleCount)} color={C.ok} />
           <MetricCell label="Would Votes (24h)" value={String(data.wouldVoteToday)} color={C.info} />
         </div>
@@ -594,7 +605,7 @@ function SystemMetricsWidget({ token }: { token: string }) {
           <MetricCell
             label="SQLite Größe"
             value={database ? `${database.sizeMb} MB` : "n/a"}
-            sub={database ? "inkl. WAL/SHM" : "nicht verfügbar"}
+            sub={database ? (wk ? fmtDelta(database.sizeMb, wk.sizeMb, "MB") : "inkl. WAL/SHM") : "nicht verfügbar"}
             color={C.purple}
           />
           <MetricCell
@@ -605,11 +616,23 @@ function SystemMetricsWidget({ token }: { token: string }) {
           <MetricCell
             label="Zeilen gesamt"
             value={database ? database.totalRows.toLocaleString("de-DE") : "n/a"}
+            sub={database && wk ? fmtDelta(database.totalRows, wk.totalRows, "") : undefined}
             color={C.purple}
           />
         </div>
 
       </div>
+
+      {/* Weekly growth trend — is the data basis growing healthily? */}
+      {database && wk && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center", marginTop: "0.85rem", paddingTop: "0.7rem", borderTop: `1px solid ${C.border}` }}>
+          <span style={{ ...lbl, marginRight: "0.2rem" }}>Diese Woche</span>
+          <span style={tagStyle(C.ok)}>{fmtDelta(data.postCount, wk.postCount, "Posts")}</span>
+          <span style={tagStyle(C.ok)}>{fmtDelta(data.authorCount, wk.authorCount, "Autoren")}</span>
+          <span style={tagStyle(C.info)}>{fmtDelta(database.totalRows, wk.totalRows, "Rows")}</span>
+          <span style={tagStyle(C.purple)}>{fmtDelta(database.sizeMb, wk.sizeMb, "MB SQLite")}</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -1415,6 +1438,82 @@ function ContentSection({ session, queueItems }: { session: AuthSession; queueIt
   );
 }
 
+// ── Research Timeline + Data Readiness panels ─────────────────────────────────
+
+/** Format a duration in hours as a compact "6d 18h" / "18h" / "≈ 6 Std" string. */
+function fmtHoursDH(h: number | null): string {
+  if (h === null) return "—";
+  if (h < 1) return "< 1h";
+  const days  = Math.floor(h / 24);
+  const hours = Math.round(h % 24);
+  if (days === 0) return `${hours}h`;
+  return `${days}d ${hours}h`;
+}
+
+function ResearchTimelinePanel({ t }: { t: NonNullable<ShadowOutcomes["timeline"]> }) {
+  const rows: { label: string; n: number; color: string }[] = [
+    { label: "< 24h",     n: t.buckets.lt24h, color: C.info },
+    { label: "1–3 Tage",  n: t.buckets.d1_3,  color: C.info },
+    { label: "3–5 Tage",  n: t.buckets.d3_5,  color: C.warn },
+    { label: "5–7 Tage",  n: t.buckets.d5_7,  color: C.warn },
+    { label: "> 7 Tage",  n: t.buckets.gt7d,  color: C.ok  },
+  ];
+  const maxN = Math.max(1, ...rows.map(r => r.n));
+
+  return (
+    <div style={{ ...card, margin: 0 }}>
+      <p style={{ ...lbl, margin: "0 0 0.6rem" }}>Research Timeline</p>
+      <div style={{ display: "flex", gap: "0.5rem", marginBottom: "0.7rem" }}>
+        <KpiCard label="Resolved" value={t.resolved} color={C.ok}   />
+        <KpiCard label="Pending"  value={t.pending}  color={C.warn} />
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", marginBottom: "0.7rem" }}>
+        {rows.map(r => (
+          <div key={r.label} style={{ display: "grid", gridTemplateColumns: "70px 1fr 52px", alignItems: "center", gap: "0.5rem" }}>
+            <span style={{ color: C.dim, fontSize: "0.72rem" }}>{r.label}</span>
+            <MiniBar pct={(r.n / maxN) * 100} color={r.color} />
+            <span style={{ color: C.text, fontSize: "0.74rem", fontWeight: 600, textAlign: "right" as const }}>{r.n.toLocaleString("de-DE")}</span>
+          </div>
+        ))}
+      </div>
+      <div style={{ display: "flex", justifyContent: "space-between", borderTop: `1px solid ${C.border}`, paddingTop: "0.5rem", gap: "0.5rem" }}>
+        <div>
+          <div style={{ ...lbl, marginBottom: "1px" }}>Ältester offener Post</div>
+          <div style={{ color: C.text, fontWeight: 700, fontSize: "0.92rem" }}>{fmtHoursDH(t.oldestPendingHours)}</div>
+        </div>
+        <div style={{ textAlign: "right" as const }}>
+          <div style={{ ...lbl, marginBottom: "1px" }}>Geschätzte Auflösung</div>
+          <div style={{ color: t.nextResolutionHours === 0 ? C.ok : C.info, fontWeight: 700, fontSize: "0.92rem" }}>
+            {t.nextResolutionHours === null ? "—" : t.nextResolutionHours === 0 ? "bereit · nächster Lauf" : `≈ ${fmtHoursDH(t.nextResolutionHours)}`}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DataReadinessPanel({ r }: { r: NonNullable<ShadowOutcomes["readiness"]> }) {
+  const barColor = r.score >= 80 ? C.ok : r.score >= 40 ? C.warn : C.info;
+  return (
+    <div style={{ ...card, margin: 0 }}>
+      <p style={{ ...lbl, margin: "0 0 0.6rem" }}>Training Data Readiness</p>
+      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginBottom: "0.3rem" }}>
+        <span style={{ color: barColor, fontWeight: 800, fontSize: "1.7rem", lineHeight: 1 }}>{r.score}%</span>
+        <span style={{ color: C.dim, fontSize: "0.72rem" }}>
+          {r.resolved.toLocaleString("de-DE")} / {r.targetResolved.toLocaleString("de-DE")} Outcomes
+        </span>
+      </div>
+      <MiniBar pct={r.score} color={barColor} />
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", marginTop: "0.8rem" }}>
+        <MetricCell label="Resolved Outcomes" value={r.resolved.toLocaleString("de-DE")} color={C.ok}   />
+        <MetricCell label="Pending"           value={r.pending.toLocaleString("de-DE")}  color={C.warn} />
+        <MetricCell label="Research Coverage"  value={r.coverageDays >= 1 ? `${Math.round(r.coverageDays)} Tage` : "< 1 Tag"} color={C.purple} />
+        <MetricCell label="Model Benchmark Ready" value={r.benchmarkReady ? "✓ bereit" : "✗ noch nicht"} color={r.benchmarkReady ? C.ok : C.dim} />
+      </div>
+    </div>
+  );
+}
+
 // ── Shadow Outcome Box (Section E) ────────────────────────────────────────────
 
 function ShadowOutcomeSection({ session }: { session: AuthSession }) {
@@ -1453,6 +1552,8 @@ function ShadowOutcomeSection({ session }: { session: AuthSession }) {
 
   const { confusionMatrix: cm, metrics, resolution, thresholds, bestMissed, avgByDecision } = data;
   const v4 = data.v4;
+  const timeline  = data.timeline;
+  const readiness = data.readiness;
   const delta = (a: number | null, b: number | null) =>
     a !== null && b !== null ? `${a - b >= 0 ? "+" : ""}${Math.round((a - b) * 10) / 10}pp vs v3` : "—";
   const totalResolvable = cm.tp + cm.fp + cm.fn + cm.tn;
@@ -1490,6 +1591,14 @@ function ShadowOutcomeSection({ session }: { session: AuthSession }) {
         <KpiCard label="Missing"    value={resolution.missing}    color={C.dim}    />
         <KpiCard label="Error"      value={resolution.error}      color={C.err}    />
       </div>
+
+      {/* Research Timeline + Data Readiness — research-platform maturity at a glance */}
+      {(timeline || readiness) && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem", marginBottom: "0.85rem" }}>
+          {timeline && <ResearchTimelinePanel t={timeline} />}
+          {readiness && <DataReadinessPanel r={readiness} />}
+        </div>
+      )}
 
       {totalResolvable === 0 ? (
         <p style={{ color: C.dim, fontSize: "0.82rem" }}>

@@ -508,6 +508,19 @@ function initSchema(db: Database): void {
     CREATE INDEX IF NOT EXISTS idx_mp_anchor   ON vb_model_predictions(author, permlink);
     CREATE INDEX IF NOT EXISTS idx_mp_voteanc  ON vb_model_predictions(voter, author, permlink);
     CREATE INDEX IF NOT EXISTS idx_mp_kind     ON vb_model_predictions(context_kind);
+
+    -- Daily snapshot of database size and key row counts. One row per day;
+    -- the dbMetricsSampler job upserts today's values. Used to compute weekly
+    -- growth deltas and longer-term trends in the admin research dashboard.
+    CREATE TABLE IF NOT EXISTS vb_db_metrics_history (
+      date_str     TEXT PRIMARY KEY,   -- YYYY-MM-DD
+      size_mb      REAL    NOT NULL,   -- SQLite file incl. WAL/SHM
+      total_rows   INTEGER NOT NULL,   -- sum of COUNT(*) over all user tables
+      post_count   INTEGER NOT NULL,   -- vb_posts
+      author_count INTEGER NOT NULL,   -- vb_post_scan_log
+      table_count  INTEGER NOT NULL,
+      sampled_at   TEXT    NOT NULL
+    );
   `);
 }
 

@@ -13,6 +13,12 @@ import { getPostCacheMetrics, resetPostCacheMetrics } from "../chain/postCache.j
 import { getPostScannerStats } from "../jobs/postScannerJob.js";
 import { getShadowScannerStats } from "../jobs/copilotShadowJob.js";
 import { getOpportunityScannerStats } from "../jobs/opportunityRefreshJob.js";
+import { RESOLUTION_WINDOW_HOURS } from "../jobs/shadowOutcomeResolverJob.js";
+
+// Target corpus of resolved ground-truth outcomes at which the training data is
+// considered fully "ML-ready" for robust per-segment model benchmarking. Used
+// only to scale the readiness progress bar (resolved / target, capped at 100%).
+const READINESS_TARGET_RESOLVED = 15_000;
 
 // ── Owner-only access ─────────────────────────────────────────────────────────
 const ADMIN_USERNAME = "jan-philippvieth";
@@ -554,6 +560,17 @@ function getShadowOutcomes(goodPayoutThreshold: number, goodVoteThreshold: numbe
     WHERE outcome_status = 'resolved' AND v4_decision IS NOT NULL
   `).get() as V4PriorRow;
 
+  // v4 logging lifecycle: when did v4 first start scoring candidates, and how
+  // many of its rows are still pending? Lets the dashboard show a live ETA for
+  // the first v4 ground-truth instead of a static "~7 days" hint.
+  type V4LifeRow = { first_logged_at: string | null; pending: number };
+  const v4Life = db.prepare(`
+    SELECT MIN(run_at) AS first_logged_at,
+           SUM(CASE WHEN outcome_status != 'resolved' THEN 1 ELSE 0 END) AS pending
+    FROM vb_copilot_shadow_runs
+    WHERE v4_decision IS NOT NULL
+  `).get() as V4LifeRow;
+
   const v4 = {
     version:  v4Prior?.version ?? null,
     scored:   v4Prior?.n ?? 0,
@@ -567,6 +584,83 @@ function getShadowOutcomes(goodPayoutThreshold: number, goodVoteThreshold: numbe
       priorUsed:   v4Prior?.prior_used ?? 0,
       avgPrior:    v4Prior?.avg_prior != null ? Math.round(v4Prior.avg_prior * 1000) / 1000 : null,
     },
+    firstLoggedAt: v4Life?.first_logged_at ?? null,
+    pending:       v4Life?.pending ?? 0,
+  };
+
+  // ── Research timeline — pending shadow runs bucketed by age ────────────────────
+  // A run resolves once it passes the RESOLUTION_WINDOW; bucketing the still-open
+  // runs by age shows how close the resolver is to producing new ground truth.
+  type BucketRow = { bucket: string; n: number };
+  const bucketRows = db.prepare(`
+    SELECT bucket, COUNT(*) AS n FROM (
+      SELECT CASE
+        WHEN age_h < 24  THEN 'lt24h'
+        WHEN age_h < 72  THEN 'd1_3'
+        WHEN age_h < 120 THEN 'd3_5'
+        WHEN age_h < 168 THEN 'd5_7'
+        ELSE 'gt7d'
+      END AS bucket
+      FROM (
+        SELECT (julianday('now') - julianday(run_at)) * 24 AS age_h
+        FROM vb_copilot_shadow_runs
+        WHERE outcome_status = 'unresolved'
+          AND decision IN ('would_vote', 'skip_score', 'skip_budget')
+          AND author IS NOT NULL AND permlink IS NOT NULL
+      )
+    )
+    GROUP BY bucket
+  `).all() as BucketRow[];
+  const bucketMap = Object.fromEntries(bucketRows.map(r => [r.bucket, r.n]));
+  const buckets = {
+    lt24h: bucketMap["lt24h"] ?? 0,
+    d1_3:  bucketMap["d1_3"]  ?? 0,
+    d3_5:  bucketMap["d3_5"]  ?? 0,
+    d5_7:  bucketMap["d5_7"]  ?? 0,
+    gt7d:  bucketMap["gt7d"]  ?? 0,
+  };
+
+  const oldestRow = db.prepare(`
+    SELECT (julianday('now') - julianday(MIN(run_at))) * 24 AS oldest_h
+    FROM vb_copilot_shadow_runs
+    WHERE outcome_status = 'unresolved'
+      AND decision IN ('would_vote', 'skip_score', 'skip_budget')
+      AND author IS NOT NULL AND permlink IS NOT NULL
+  `).get() as { oldest_h: number | null };
+  const oldestPendingHours = oldestRow?.oldest_h != null ? Math.round(oldestRow.oldest_h * 10) / 10 : null;
+  // Time until the oldest pending run crosses the resolution window (≥0). Once
+  // past the window it just awaits the next resolver pass, so we floor at 0.
+  const nextResolutionHours = oldestPendingHours != null
+    ? Math.max(0, Math.round((RESOLUTION_WINDOW_HOURS - oldestPendingHours) * 10) / 10)
+    : null;
+
+  // Coverage = calendar span of resolved history; benchmark-ready once enough
+  // resolved outcomes exist to compute stable confusion metrics.
+  const coverageRow = db.prepare(`
+    SELECT CAST(julianday(MAX(run_at)) - julianday(MIN(run_at)) AS REAL) AS days
+    FROM vb_copilot_shadow_runs
+    WHERE outcome_status = 'resolved'
+  `).get() as { days: number | null };
+  const coverageDays = coverageRow?.days != null ? Math.round(coverageRow.days * 10) / 10 : 0;
+
+  const timeline = {
+    resolved:   totalResolved,
+    pending:    totalUnresolved,
+    missing:    totalMissing,
+    error:      totalError,
+    buckets,
+    oldestPendingHours,
+    nextResolutionHours,
+    windowHours: RESOLUTION_WINDOW_HOURS,
+  };
+
+  const readiness = {
+    resolved:       totalResolved,
+    pending:        totalUnresolved,
+    score:          Math.min(100, Math.round((totalResolved / READINESS_TARGET_RESOLVED) * 100)),
+    targetResolved: READINESS_TARGET_RESOLVED,
+    coverageDays,
+    benchmarkReady: totalResolved >= 200,
   };
 
   return {
@@ -580,6 +674,8 @@ function getShadowOutcomes(goodPayoutThreshold: number, goodVoteThreshold: numbe
     confusionMatrix: { tp, fp, fn, tn },
     metrics: { precision, recall, f1 },
     v4,
+    timeline,
+    readiness,
     missedOpportunities: fn,
     bestMissed: bestMissed.map(r => ({
       author:            r.author,
@@ -898,7 +994,17 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
     }
 
     // SQLite size (main file + WAL + SHM), table count and total row count.
-    let database: { sizeMb: number; tableCount: number; totalRows: number } | null = null;
+    // `weekAgo` is the closest daily snapshot ≥7 days old, for growth deltas.
+    type DbSnapshot = { sizeMb: number; totalRows: number; postCount: number; authorCount: number; ageDays: number };
+    let database: {
+      sizeMb: number; tableCount: number; totalRows: number;
+      postCount: number; authorCount: number; weekAgo: DbSnapshot | null;
+    } | null = null;
+
+    // Data counters from SQLite (also reused for database growth deltas below)
+    const authorCount = (db.prepare("SELECT COUNT(*) AS n FROM vb_post_scan_log").get() as { n: number })?.n ?? 0;
+    const postCount   = (db.prepare("SELECT COUNT(*) AS n FROM vb_posts").get() as { n: number })?.n ?? 0;
+
     try {
       const dbPath = getDbPath();
       let bytes = 0;
@@ -913,18 +1019,35 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
         // table names come from sqlite_master (no user input) — safe to interpolate, quoted
         totalRows += (db.prepare(`SELECT COUNT(*) AS n FROM "${t.name}"`).get() as { n: number }).n;
       }
+
+      // Closest daily snapshot that is at least 7 days old → growth baseline.
+      const snap = db.prepare(`
+        SELECT date_str, size_mb, total_rows, post_count, author_count,
+               CAST(julianday('now') - julianday(date_str) AS REAL) AS age_days
+        FROM vb_db_metrics_history
+        WHERE julianday('now') - julianday(date_str) >= 7
+        ORDER BY date_str DESC
+        LIMIT 1
+      `).get() as { size_mb: number; total_rows: number; post_count: number; author_count: number; age_days: number } | undefined;
+
       database = {
         sizeMb: Math.round((bytes / 1024 / 1024) * 10) / 10,
         tableCount: tables.length,
         totalRows,
+        postCount,
+        authorCount,
+        weekAgo: snap ? {
+          sizeMb:      snap.size_mb,
+          totalRows:   snap.total_rows,
+          postCount:   snap.post_count,
+          authorCount: snap.author_count,
+          ageDays:     Math.round(snap.age_days * 10) / 10,
+        } : null,
       };
     } catch {
       database = null;
     }
 
-    // Data counters from SQLite
-    const authorCount = (db.prepare("SELECT COUNT(*) AS n FROM vb_post_scan_log").get() as { n: number })?.n ?? 0;
-    const postCount   = (db.prepare("SELECT COUNT(*) AS n FROM vb_posts").get() as { n: number })?.n ?? 0;
     const eligibleCount = (db.prepare("SELECT COUNT(*) AS n FROM vb_opportunity_cache WHERE cached_at >= datetime('now', '-2 hours')").get() as { n: number })?.n ?? 0;
     const wouldVoteToday = (db.prepare(`
       SELECT COUNT(*) AS n FROM vb_copilot_shadow_runs
