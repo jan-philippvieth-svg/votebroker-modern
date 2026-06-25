@@ -1450,6 +1450,23 @@ function fmtHoursDH(h: number | null): string {
   return `${days}d ${hours}h`;
 }
 
+/** Live ETA for the first resolved v4 ground-truth — replaces the old static "~7 Tage" hint. */
+function v4ReadinessHint(v4: ShadowOutcomes["v4"], windowHours: number): string {
+  if (!v4 || !v4.firstLoggedAt) {
+    return "v4 loggt noch nicht — startet, sobald das Forschungsmodell in Prod Kandidaten scort.";
+  }
+  const fmtDate = (ms: number) =>
+    new Date(ms).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
+  const firstMs = new Date(v4.firstLoggedAt).getTime();
+  const readyMs = firstMs + windowHours * 3_600_000;
+  const etaH = (readyMs - Date.now()) / 3_600_000;
+  const pendingTxt = v4.pending > 0 ? ` · ${v4.pending.toLocaleString("de-DE")} Zeilen pending` : "";
+  if (etaH > 0) {
+    return `v4 loggt seit ${fmtDate(firstMs)}. Erste Ground-Truth in ≈ ${fmtHoursDH(etaH)} (am ${fmtDate(readyMs)})${pendingTxt}.`;
+  }
+  return `v4 loggt seit ${fmtDate(firstMs)}. Resolution-Fenster erreicht — erste v4-Zeilen erscheinen beim nächsten Resolver-Lauf (täglich 06:00 UTC)${pendingTxt}.`;
+}
+
 function ResearchTimelinePanel({ t }: { t: NonNullable<ShadowOutcomes["timeline"]> }) {
   const rows: { label: string; n: number; color: string }[] = [
     { label: "< 24h",     n: t.buckets.lt24h, color: C.info },
@@ -1653,7 +1670,7 @@ function ShadowOutcomeSection({ session }: { session: AuthSession }) {
             </p>
             {!v4 || v4.scored === 0 ? (
               <p style={{ color: C.dim, fontSize: "0.8rem" }}>
-                Noch keine v4-Daten. v4 loggt erst nach Deployment; resolved v4-Zeilen erscheinen ~7 Tage später.
+                Noch keine resolved v4-Daten. {v4ReadinessHint(v4, timeline?.windowHours ?? 180)}
               </p>
             ) : (
               <>

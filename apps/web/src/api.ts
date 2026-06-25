@@ -1547,6 +1547,8 @@ export interface ShadowV4 extends ShadowModelMetrics {
   version: string | null;
   scored: number;   // resolved rows carrying a v4 decision
   authorPrior: { withHistory: number; priorUsed: number; avgPrior: number | null };
+  firstLoggedAt: string | null;  // when v4 first scored a candidate (ISO), null until it runs in prod
+  pending: number;               // v4 rows logged but not yet resolved
 }
 
 export interface ShadowOutcomes {
