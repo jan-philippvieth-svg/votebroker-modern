@@ -1286,6 +1286,8 @@ export async function enrichCurationEstimates(
     SET estimated_sp_weight      = ?,
         estimated_sp_rshares     = ?,
         estimation_sbd_per_steem = ?,
+        my_vote_rshares          = ?,
+        my_vote_weight           = ?,
         estimated_at             = datetime('now')
     WHERE voter = ? AND author = ? AND permlink = ?
   `);
@@ -1340,7 +1342,9 @@ export async function enrichCurationEstimates(
 
       if (estW === null && estR === null) { skipped++; continue; }
 
-      updateStmt.run(estW, estR, sbdPerSteem, username, row.author, row.permlink);
+      // my_vote_rshares/my_vote_weight: chain-assigned values for OUR vote —
+      // calibration basis for counterfactual labels (counterfactualCuration.ts).
+      updateStmt.run(estW, estR, sbdPerSteem, myR > 0 ? myR : null, myW > 0 ? myW : null, username, row.author, row.permlink);
       updated++;
     }
   }

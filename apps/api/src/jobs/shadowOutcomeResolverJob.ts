@@ -14,6 +14,11 @@
  */
 
 import { createSteemClient } from "../chain/steemBroadcaster.js";
+import { fetchLiveSbdPerSteem } from "../chain/steemAccount.js";
+import {
+  computeCounterfactual, voterRsharesPerBps, hypotheticalRshares,
+  type SnapshotVote,
+} from "../chain/counterfactualCuration.js";
 import { getDb } from "../db/index.js";
 
 const RUN_HOUR_UTC   = 6;
@@ -68,6 +73,35 @@ export async function runShadowOutcomeResolver(log: typeof console = console): P
         AND outcome_status = 'unresolved'
     `);
 
+    // ── Phase 1 (v5): counterfactual label infrastructure ─────────────────────
+    const insertSnapshot = db.prepare(`
+      INSERT OR REPLACE INTO vb_post_vote_snapshots
+        (author, permlink, post_created_at, final_payout_sbd, vote_count, votes_json, captured_at)
+      VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+    `);
+    const updateCf = db.prepare(`
+      UPDATE vb_copilot_shadow_runs
+      SET cf_curation_sp = ?, cf_share = ?, cf_method = ?, cf_computed_at = datetime('now')
+      WHERE id = ?
+    `);
+    // Candidate rows the counterfactual applies to (per row: own weight/VP/time).
+    const selectCfRows = db.prepare(`
+      SELECT id, username, suggested_weight_bps, vp_bps_at_run, run_at
+      FROM vb_copilot_shadow_runs
+      WHERE author = ? AND permlink = ?
+        AND decision IN ('would_vote', 'skip_score', 'skip_budget')
+        AND cf_curation_sp IS NULL
+        AND suggested_weight_bps IS NOT NULL
+    `);
+    // Voter rshares calibration — cached per run (one voter in practice).
+    const rUnitCache = new Map<string, number | null>();
+    const rUnitFor = (voter: string): number | null => {
+      if (!rUnitCache.has(voter)) rUnitCache.set(voter, voterRsharesPerBps(db, voter));
+      return rUnitCache.get(voter) ?? null;
+    };
+    let sbdPerSteem = 0;
+    try { sbdPerSteem = await fetchLiveSbdPerSteem(); } catch { /* cf labels skipped this run */ }
+
     const updateMissing = db.prepare(`
       UPDATE vb_copilot_shadow_runs
       SET outcome_status = 'content_missing', resolved_at = @resolvedAt
@@ -82,7 +116,7 @@ export async function runShadowOutcomeResolver(log: typeof console = console): P
         AND outcome_status = 'unresolved'
     `);
 
-    let resolved = 0, missing = 0, errors = 0;
+    let resolved = 0, missing = 0, errors = 0, cfLabeled = 0;
 
     for (const { author, permlink } of unresolved) {
       const resolvedAt = new Date().toISOString();
@@ -93,11 +127,15 @@ export async function runShadowOutcomeResolver(log: typeof console = console): P
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 8_000)),
         ]) as {
           author?:               string;
+          created?:              string;
           total_payout_value?:   string;   // non-zero after settlement
           curator_payout_value?: string;
           pending_payout_value?: string;
           net_votes?:            number;
-          active_votes?:         unknown[];
+          active_votes?:         Array<{
+            voter: string; rshares: string | number; weight: string | number;
+            percent: string | number; time: string;
+          }>;
         };
 
         if (!post?.author) {
@@ -123,6 +161,48 @@ export async function runShadowOutcomeResolver(log: typeof console = console): P
             resolvedAt,
           });
           resolved++;
+
+          // ── Counterfactual labels (Phase 1, v5) — pure local computation ────
+          // Persist the settled vote list, then label every candidate row on this
+          // post (would_vote AND skips) with the curation SP OUR hypothetical vote
+          // would have realized. Non-fatal: a cf failure never blocks resolution.
+          try {
+            const snapVotes: SnapshotVote[] = (post.active_votes ?? []).map(v => ({
+              v: v.voter,
+              r: Number(v.rshares) || 0,
+              w: Number(v.weight)  || 0,
+              p: Number(v.percent) || 0,
+              t: v.time,
+            }));
+            if (snapVotes.length > 0 && post.created) {
+              insertSnapshot.run(
+                author, permlink, post.created, payout,
+                snapVotes.length, JSON.stringify(snapVotes),
+              );
+            }
+            // payout <= 0 still labels (cf = 0, real negative) — handled in computeCounterfactual.
+            if (post.created && sbdPerSteem > 0) {
+              const cfRows = selectCfRows.all(author, permlink) as Array<{
+                id: string; username: string;
+                suggested_weight_bps: number; vp_bps_at_run: number | null; run_at: string;
+              }>;
+              for (const row of cfRows) {
+                const rUnit = rUnitFor(row.username);
+                if (rUnit == null) continue;   // voter not calibratable yet (<3 real votes)
+                const cf = computeCounterfactual({
+                  votes:          snapVotes,
+                  postCreatedAt:  post.created,
+                  finalPayoutSbd: payout,
+                  myRshares:      hypotheticalRshares(rUnit, row.suggested_weight_bps, row.vp_bps_at_run),
+                  myVoteTimeIso:  row.run_at,
+                  sbdPerSteem,
+                });
+                if (cf) { updateCf.run(cf.curationSp, cf.share, cf.method, row.id); cfLabeled++; }
+              }
+            }
+          } catch (cfErr) {
+            log.warn(`[ShadowResolver] cf-label failed for @${author}/${permlink}:`, cfErr);
+          }
         }
       } catch {
         updateError.run({ author, permlink, resolvedAt });
@@ -134,7 +214,7 @@ export async function runShadowOutcomeResolver(log: typeof console = console): P
 
     log.info(
       `[ShadowResolver] Done — resolved=${resolved} missing=${missing} errors=${errors} ` +
-      `(errors will retry next daily run)`
+      `cfLabeled=${cfLabeled} (errors will retry next daily run)`
     );
   } finally {
     _running = false;

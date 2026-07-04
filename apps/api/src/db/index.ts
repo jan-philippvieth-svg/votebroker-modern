@@ -556,6 +556,39 @@ function runMigrations(db: Database): void {
     if (aeCols.length > 0 && !aeCols.includes("vote_source")) {
       db.exec("ALTER TABLE audit_events ADD COLUMN vote_source TEXT");
     }
+    // ── Phase 1 (v5-Plan): counterfactual curation labels ──────────────────────
+    // Settled active_votes per post — raw material for counterfactual curation SP.
+    // Steem retains rshares/weight/percent/time in active_votes after payout
+    // (verified 2026-07-04 on api.steemit.com), so this is also backfillable.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS vb_post_vote_snapshots (
+        author          TEXT NOT NULL,
+        permlink        TEXT NOT NULL,
+        post_created_at TEXT,            -- ISO, get_content.created
+        final_payout_sbd REAL,           -- total + curator payout at capture (settled)
+        vote_count      INTEGER,
+        votes_json      TEXT NOT NULL,   -- [{v,r,w,p,t}] voter/rshares/weight/percent/timeIso
+        captured_at     TEXT DEFAULT (datetime('now')),
+        PRIMARY KEY (author, permlink)
+      )
+    `);
+    // vb_global_vote_outcomes: persist our own vote's chain-assigned rshares/weight
+    // (read live in enrichCurationEstimates, previously discarded). Basis for the
+    // voter rshares calibration used by counterfactual labels.
+    const gvoCfCols = (db.prepare("PRAGMA table_info(vb_global_vote_outcomes)").all() as Array<{name:string}>).map(c=>c.name);
+    if (gvoCfCols.length > 0) {
+      if (!gvoCfCols.includes("my_vote_rshares")) db.exec("ALTER TABLE vb_global_vote_outcomes ADD COLUMN my_vote_rshares REAL");
+      if (!gvoCfCols.includes("my_vote_weight"))  db.exec("ALTER TABLE vb_global_vote_outcomes ADD COLUMN my_vote_weight REAL");
+    }
+    // vb_copilot_shadow_runs: counterfactual outcome label — what curation SP the
+    // hypothetical shadow vote would have realized. Written by the outcome resolver.
+    const csrCols = (db.prepare("PRAGMA table_info(vb_copilot_shadow_runs)").all() as Array<{name:string}>).map(c=>c.name);
+    if (csrCols.length > 0) {
+      if (!csrCols.includes("cf_curation_sp")) db.exec("ALTER TABLE vb_copilot_shadow_runs ADD COLUMN cf_curation_sp REAL");
+      if (!csrCols.includes("cf_share"))       db.exec("ALTER TABLE vb_copilot_shadow_runs ADD COLUMN cf_share REAL");
+      if (!csrCols.includes("cf_method"))      db.exec("ALTER TABLE vb_copilot_shadow_runs ADD COLUMN cf_method TEXT");
+      if (!csrCols.includes("cf_computed_at")) db.exec("ALTER TABLE vb_copilot_shadow_runs ADD COLUMN cf_computed_at TEXT");
+    }
     // vb_vote_outcomes provenance fields (added after initial schema)
     const outcomesCols = (db.prepare("PRAGMA table_info(vb_vote_outcomes)").all() as Array<{name:string}>).map(c=>c.name);
     if (outcomesCols.length > 0) {
