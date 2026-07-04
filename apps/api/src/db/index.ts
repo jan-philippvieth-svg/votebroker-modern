@@ -549,6 +549,13 @@ function runMigrations(db: Database): void {
     if (usCols.length > 0 && !usCols.includes("curation_model")) {
       db.exec("ALTER TABLE user_settings ADD COLUMN curation_model TEXT");
     }
+    // audit_events: vote source ('vote_plan' | 'opportunities' | 'manual') — lets the
+    // dashboard mark manual votes (e.g. from the Opportunities tab) in today's runs.
+    // NULL on historical rows = source unknown (no badge shown).
+    const aeCols = (db.prepare("PRAGMA table_info(audit_events)").all() as Array<{name:string}>).map(c=>c.name);
+    if (aeCols.length > 0 && !aeCols.includes("vote_source")) {
+      db.exec("ALTER TABLE audit_events ADD COLUMN vote_source TEXT");
+    }
     // vb_vote_outcomes provenance fields (added after initial schema)
     const outcomesCols = (db.prepare("PRAGMA table_info(vb_vote_outcomes)").all() as Array<{name:string}>).map(c=>c.name);
     if (outcomesCols.length > 0) {

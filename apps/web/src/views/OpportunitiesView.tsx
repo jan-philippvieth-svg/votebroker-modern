@@ -8,7 +8,16 @@ import {
   executeVote, VoteBroadcastError,
   getPersistedStrategy, persistStrategy,
   type OpportunitiesData, type OpportunityEntry, type OpportunityComponents, type AuthSession,
+  type VoteSource,
 } from "../api";
+
+// Central vote executor from App.tsx (executeSingleVote): bumps voteExecutionCount
+// so the dashboard refreshes immediately, uses Keychain when available, and tags
+// the vote with source "opportunities" for the manual-vote badge in today's runs.
+export type VoteExecutor = (target: {
+  author: string; permlink: string; weightBps: number;
+  strategyCategory?: string; source?: VoteSource;
+}) => Promise<{ transactionId: string }>;
 
 const C = {
   bg:     "#f8fafc",
@@ -315,10 +324,11 @@ const WEIGHT_OPTIONS = [
   { label: "100%", bps: 10000 },
 ];
 
-function VotePanel({ opp, token, onVoted }: {
+function VotePanel({ opp, token, onVoted, onExecuteVote }: {
   opp:     OpportunityEntry;
   token:   string;
   onVoted: () => void;
+  onExecuteVote?: VoteExecutor;
 }) {
   const [weightBps, setWeightBps]   = useState(10000);
   const [status, setStatus]         = useState<"idle" | "loading" | "success" | "error">("idle");
@@ -327,13 +337,20 @@ function VotePanel({ opp, token, onVoted }: {
   async function handleVote() {
     setStatus("loading"); setErrorMsg(null);
     try {
-      await executeVote(token, {
+      const target = {
         author:    opp.author,
         permlink:  opp.permlink,
         weightBps,
-        broadcastMode: "server",
         strategyCategory: opp.myCategory ?? undefined,
-      });
+        source: "opportunities" as const,
+      };
+      if (onExecuteVote) {
+        // Preferred: central executor — dashboard refresh + Keychain support
+        await onExecuteVote(target);
+      } else {
+        // Fallback (executor not wired): direct server broadcast
+        await executeVote(token, { ...target, broadcastMode: "server" });
+      }
       setStatus("success");
       onVoted();
     } catch (err) {
@@ -483,9 +500,10 @@ function AddToStrategyPanel({ author, token, onAdded, onAddToStrategy }: {
 
 // ── Action cell ───────────────────────────────────────────────────────────────
 
-function ActionCell({ opp, token, onAddToStrategy }: {
+function ActionCell({ opp, token, onAddToStrategy, onExecuteVote }: {
   opp: OpportunityEntry; token: string;
   onAddToStrategy?: (author: string, category: string) => void;
+  onExecuteVote?: VoteExecutor;
 }) {
   const [voteOpen,     setVoteOpen]     = useState(false);
   const [strategyOpen, setStrategyOpen] = useState(false);
@@ -503,6 +521,7 @@ function ActionCell({ opp, token, onAddToStrategy }: {
           opp={opp}
           token={token}
           onVoted={() => { setVoted(true); setVoteOpen(false); }}
+          onExecuteVote={onExecuteVote}
         />
       ) : (
         <button
@@ -549,7 +568,7 @@ function ActionCell({ opp, token, onAddToStrategy }: {
 
 // ── Single opportunity row ─────────────────────────────────────────────────────
 
-function OpportunityRow({ opp, idx, expanded, onToggle, t, token, onAddToStrategy }: {
+function OpportunityRow({ opp, idx, expanded, onToggle, t, token, onAddToStrategy, onExecuteVote }: {
   opp:              OpportunityEntry;
   idx:              number;
   expanded:         boolean;
@@ -557,6 +576,7 @@ function OpportunityRow({ opp, idx, expanded, onToggle, t, token, onAddToStrateg
   t:                T;
   token:            string | null;
   onAddToStrategy?: (author: string, category: string) => void;
+  onExecuteVote?:   VoteExecutor;
 }) {
   const badge   = scoreBadge(opp.opportunityScore);
   const reasons = topReasons(opp.components, t);
@@ -677,7 +697,7 @@ function OpportunityRow({ opp, idx, expanded, onToggle, t, token, onAddToStrateg
         {/* Actions */}
         <td style={{ padding: "0.4rem 0.6rem", verticalAlign: "top" as const }}>
           {token
-            ? <ActionCell opp={opp} token={token} onAddToStrategy={onAddToStrategy} />
+            ? <ActionCell opp={opp} token={token} onAddToStrategy={onAddToStrategy} onExecuteVote={onExecuteVote} />
             : <span style={{ color: C.faint, fontSize: "0.68rem" }}>Login erforderlich</span>
           }
         </td>
@@ -697,12 +717,13 @@ function OpportunityRow({ opp, idx, expanded, onToggle, t, token, onAddToStrateg
 
 // ── Main View ─────────────────────────────────────────────────────────────────
 
-export function OpportunitiesView({ data, loading, locale, session, onAddToStrategy }: {
+export function OpportunitiesView({ data, loading, locale, session, onAddToStrategy, onExecuteVote }: {
   data:              OpportunitiesData | null;
   loading:           boolean;
   locale?:           Locale;
   session?:          AuthSession | null;
   onAddToStrategy?:  (author: string, category: string) => void;
+  onExecuteVote?:    VoteExecutor;
 }) {
   const t = createTranslator(locale ?? "de");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
@@ -784,6 +805,7 @@ export function OpportunitiesView({ data, loading, locale, session, onAddToStrat
                     t={t}
                     token={session?.token ?? null}
                     onAddToStrategy={onAddToStrategy}
+                    onExecuteVote={onExecuteVote}
                   />
                 );
               })}

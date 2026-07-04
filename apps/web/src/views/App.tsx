@@ -62,6 +62,7 @@ import {
   type ConstraintReport,
   type VotePlanEntry,
   type VotePlanResponse,
+  type VoteSource,
   VoteBroadcastError,
   grantConsent,
   quoteVote,
@@ -689,7 +690,7 @@ export function App() {
   }
 
   // ── Single vote: Keychain if available, server as fallback ─────────────────
-  async function doVote(target: { author: string; permlink: string; weightBps: number; strategyCategory?: string }): Promise<{ transactionId: string }> {
+  async function doVote(target: { author: string; permlink: string; weightBps: number; strategyCategory?: string; source?: VoteSource }): Promise<{ transactionId: string }> {
     if (!session) throw new VoteBroadcastError("session_expired", "Session abgelaufen.");
 
     if (keychainAvailable && window.steem_keychain) {
@@ -716,6 +717,7 @@ export function App() {
               author: target.author, permlink: target.permlink,
               weightBps: target.weightBps, broadcastMode: "keychain", transactionId: txId,
               strategyCategory: target.strategyCategory,
+              source: target.source,
             }).catch(() => {});
             resolve({ transactionId: txId });
           }
@@ -727,6 +729,7 @@ export function App() {
     const res = await executeVote(session.token, {
       author: target.author, permlink: target.permlink, weightBps: target.weightBps,
       strategyCategory: target.strategyCategory,
+      source: target.source,
     });
     return { transactionId: res.transactionId };
   }
@@ -743,6 +746,7 @@ export function App() {
         const res = await doVote({
           ...target,
           strategyCategory: target.strategyCategory ?? target.category,
+          source: "vote_plan",
         });
         ok++;
         results.push({ author: target.author, permlink: target.permlink, status: "success", transactionId: res.transactionId });
@@ -789,9 +793,11 @@ export function App() {
     return { ok, failed, skipped, results };
   }
 
-  // Direct single-vote executor — throws on any failure, returns real transactionId
-  async function executeSingleVote(target: { author: string; permlink: string; weightBps: number; strategyCategory?: string }): Promise<{ transactionId: string }> {
-    const result = await doVote(target); // Keychain if available, server fallback
+  // Direct single-vote executor — throws on any failure, returns real transactionId.
+  // source defaults to "vote_plan" (DNA-tab single votes); OpportunitiesView passes
+  // "opportunities" so the dashboard can badge those runs as manual votes.
+  async function executeSingleVote(target: { author: string; permlink: string; weightBps: number; strategyCategory?: string; source?: VoteSource }): Promise<{ transactionId: string }> {
+    const result = await doVote({ ...target, source: target.source ?? "vote_plan" }); // Keychain if available, server fallback
     // Track in dashboard recent votes
     setRecentVotes(prev => [{
       author:    target.author,
@@ -1319,6 +1325,7 @@ export function App() {
           locale={locale}
           session={session}
           onAddToStrategy={(author, category) => addAuthorToStrategy(author, category as import("./strategyTypes").StrategyCategory)}
+          onExecuteVote={executeSingleVote}
         />
       )}
 

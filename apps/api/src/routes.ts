@@ -53,6 +53,9 @@ const executeVoteSchema = z.object({
   broadcastMode: z.enum(["server", "token", "keychain"]).optional(),
   transactionId: z.string().optional(),  // provided by client when broadcastMode === "keychain"
   strategyCategory: z.string().optional(),
+  // Where the vote was initiated — shown as a "manual" badge in today's runs.
+  // Omitted = "manual" (defensive default for older clients).
+  source: z.enum(["vote_plan", "opportunities", "manual"]).optional(),
 });
 
 // Screenshots dir (same logic as contentRoutes.ts)
@@ -396,12 +399,14 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const broadcastMode = input.data.broadcastMode ?? "server";
+    const voteSource    = input.data.source ?? "manual";
     writeAuditEvent({
       type: "vote_broadcast_attempt",
       username: session.user.username,
       author: input.data.author,
       permlink: input.data.permlink,
       weightBps: input.data.weightBps,
+      voteSource,
       detail: `Attempting ${broadcastMode} broadcast | fullPowerVoteUsd=${liveFullPowerVoteUsd.toFixed(4)}`
     });
 
@@ -417,6 +422,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         permlink: input.data.permlink,
         weightBps: input.data.weightBps,
         transactionId,
+        voteSource,
         detail: `keychain_signed | txId=${transactionId}`
       });
       import("./chain/globalVoteOutcomes.js").then(({ recordVoteAtBroadcast }) =>
@@ -539,6 +545,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       permlink: input.data.permlink,
       weightBps: input.data.weightBps,
       transactionId,
+      voteSource,
       detail: `broadcast accepted | txId=${transactionId}`
     });
 
@@ -1039,11 +1046,13 @@ export function registerTodayVotesRoute(app: FastifyInstance): void {
     type VoteRow = {
       author: string; permlink: string; weight_bps: number;
       transaction_id: string; created_at: string;
+      vote_source: string | null;
       vp_before_bps: number | null; vp_after_bps: number | null;
     };
     const rows = db.prepare(`
       SELECT
         a.author, a.permlink, a.weight_bps, a.transaction_id, a.created_at,
+        a.vote_source,
         o.vp_before_vote_bps AS vp_before_bps,
         o.vp_after_vote_bps  AS vp_after_bps
       FROM audit_events a
@@ -1099,6 +1108,7 @@ export function registerTodayVotesRoute(app: FastifyInstance): void {
         weightBps:     v.weight_bps ?? 0,
         transactionId: v.transaction_id,
         votedAt:       v.created_at,
+        source:        v.vote_source ?? null,  // 'vote_plan' | 'opportunities' | 'manual' | null (historisch)
         vpBeforeBps:   v.vp_before_bps ?? null,
         vpAfterBps:    v.vp_after_bps  ?? null,
       })),

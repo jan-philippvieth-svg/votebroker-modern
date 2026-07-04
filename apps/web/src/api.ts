@@ -364,6 +364,8 @@ export class VoteBroadcastError extends Error {
   }
 }
 
+export type VoteSource = "vote_plan" | "opportunities" | "manual";
+
 export async function executeVote(token: string, payload: {
   author: string;
   permlink: string;
@@ -371,6 +373,7 @@ export async function executeVote(token: string, payload: {
   broadcastMode?: "server" | "token" | "keychain";
   transactionId?: string;
   strategyCategory?: string;
+  source?: VoteSource;  // Herkunft — Dashboard markiert Nicht-Plan-Votes als "manuell"
 }): Promise<VoteExecutionResponse> {
   const response = await fetch(`${API_BASE}/api/votes/execute`, {
     method: "POST",
@@ -850,6 +853,7 @@ export async function triggerFeePost(token: string, date?: string, forceUpdate?:
 export interface TodayVote {
   author: string; permlink: string; weightBps: number;
   transactionId: string; votedAt: string;
+  source: VoteSource | null;   // null = historischer Vote (Quelle unbekannt)
   vpBeforeBps: number | null; vpAfterBps: number | null;
 }
 

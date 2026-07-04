@@ -1390,6 +1390,9 @@ function AllRunsPanel({ todayStats, snapshot, timezone, locale, t }: {
           const runVotes  = todayStats.votes.filter(v =>
             v.votedAt >= run.startedAt && v.votedAt <= run.endedAt
           );
+          // Manual votes (Opportunities-Tab / direkt) — nicht aus dem Vote-Plan.
+          // source === null (historische Votes vor Einführung) zählt nicht als manuell.
+          const manualCount = runVotes.filter(v => v.source === "opportunities" || v.source === "manual").length;
           return (
             <div key={i} style={{ background:C.inner, borderRadius:"10px", border:`1px solid ${expanded ? C.ok+"50" : C.border}`, overflow:"hidden" }}>
               {/* Run header — clickable */}
@@ -1410,8 +1413,13 @@ function AllRunsPanel({ todayStats, snapshot, timezone, locale, t }: {
                     <span style={{ color:C.faint, fontSize:"0.78rem" }}>{expanded ? "▲" : "▼"}</span>
                   </div>
                 </div>
-                <div style={{ display:"flex", gap:"1.25rem", fontSize:"0.8rem", flexWrap:"wrap" as const }}>
+                <div style={{ display:"flex", gap:"1.25rem", fontSize:"0.8rem", flexWrap:"wrap" as const, alignItems:"center" }}>
                   <span style={{ color:C.info, fontWeight:700 }}>{run.voteCount} {run.voteCount===1?t("unitVote"):t("unitVotes")}</span>
+                  {manualCount > 0 && (
+                    <span style={{ background:C.purple+"15", border:`1px solid ${C.purple}40`, color:C.purple, borderRadius:"4px", fontSize:"0.68rem", fontWeight:700, padding:"0.08rem 0.4rem" }}>
+                      {manualCount === run.voteCount ? "manuell (Opportunities)" : `${manualCount}× manuell`}
+                    </span>
+                  )}
                   <span style={{ color:C.text, fontWeight:600 }}>{run.authors.length} {t("unitAuthors")}</span>
                   {vpBeforeRun !== null && vpAfterRun !== null
                     ? <span style={{ color:C.warn, fontWeight:700 }}>{vpBeforeRun.toFixed(1)}% → {vpAfterRun.toFixed(1)}% (−{consumed.toFixed(1)}%)</span>
@@ -1432,6 +1440,11 @@ function AllRunsPanel({ todayStats, snapshot, timezone, locale, t }: {
                       <div>
                         <span style={{ color:C.info, fontWeight:700 }}>@{v.author}</span>
                         <span style={{ color:C.faint, marginLeft:"0.4rem" }}>{(v.weightBps / 100).toFixed(1)}%</span>
+                        {(v.source === "opportunities" || v.source === "manual") && (
+                          <span style={{ background:C.purple+"15", color:C.purple, borderRadius:"3px", fontSize:"0.62rem", fontWeight:700, padding:"0.05rem 0.3rem", marginLeft:"0.4rem" }}>
+                            {v.source === "opportunities" ? "Opportunities" : "manuell"}
+                          </span>
+                        )}
                       </div>
                       <div style={{ display:"flex", gap:"0.75rem", color:C.dim }}>
                         <span>{fmtUsd((v.weightBps / 10000) * voteUsd)}</span>

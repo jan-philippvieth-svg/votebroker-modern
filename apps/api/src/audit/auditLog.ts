@@ -12,6 +12,9 @@ export type AuditEventType =
   | "fee_post_skipped"
   | "fee_post_failed";
 
+// Where a vote was initiated. NULL/undefined on historical rows = unknown.
+export type VoteSource = "vote_plan" | "opportunities" | "manual";
+
 export interface AuditEvent {
   id: string;
   type: AuditEventType;
@@ -21,6 +24,7 @@ export interface AuditEvent {
   weightBps: number;
   detail: string;
   transactionId?: string;
+  voteSource?: VoteSource;
   createdAt: string;
 }
 
@@ -33,6 +37,7 @@ type AuditRow = {
   weight_bps: number | null;
   detail: string | null;
   transaction_id: string | null;
+  vote_source: VoteSource | null;
   created_at: string;
 };
 
@@ -46,6 +51,7 @@ function rowToEvent(row: AuditRow): AuditEvent {
     weightBps: row.weight_bps ?? 0,
     detail: row.detail ?? "",
     transactionId: row.transaction_id ?? undefined,
+    voteSource: row.vote_source ?? undefined,
     createdAt: row.created_at
   };
 }
@@ -55,9 +61,9 @@ export function writeAuditEvent(event: Omit<AuditEvent, "id" | "createdAt">): Au
   const createdAt = new Date().toISOString();
 
   getDb().prepare(`
-    INSERT INTO audit_events (id, type, username, author, permlink, weight_bps, detail, transaction_id, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(id, event.type, event.username, event.author, event.permlink, event.weightBps, event.detail, event.transactionId ?? null, createdAt);
+    INSERT INTO audit_events (id, type, username, author, permlink, weight_bps, detail, transaction_id, vote_source, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, event.type, event.username, event.author, event.permlink, event.weightBps, event.detail, event.transactionId ?? null, event.voteSource ?? null, createdAt);
 
   return { ...event, id, createdAt };
 }
