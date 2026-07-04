@@ -14,6 +14,7 @@ import { rebuildVoteOutcomes } from "../chain/rebuildVoteOutcomes.js";
 import { enrichCurationEstimates } from "../chain/globalVoteOutcomes.js";
 import { createSteemClient } from "../chain/steemBroadcaster.js";
 import { upsertPostOutcome, syncPostOutcomesFromGvo } from "../chain/postOutcomes.js";
+import { backfillModelPredictions } from "../chain/modelPredictions.js";
 import { getDb } from "../db/index.js";
 
 const RUN_HOUR_UTC   = 4;
@@ -209,6 +210,15 @@ export async function runPayoutSync(
       syncPostOutcomesFromGvo(db, log);
     } catch (err) {
       log.warn({ err }, "[PayoutSync] post-outcome reconcile failed (non-fatal)");
+    }
+
+    // ── F) Reconcile model-prediction table (Phase 2, additive) ───────────────
+    // Folds freshly enriched estimated_sp_* values (section D) into the
+    // long-format vb_model_predictions table. Pure SQL, no chain calls.
+    try {
+      backfillModelPredictions(db, log);
+    } catch (err) {
+      log.warn({ err }, "[PayoutSync] model-prediction reconcile failed (non-fatal)");
     }
 
     log.info("[PayoutSync] Done");

@@ -17,8 +17,12 @@
  * with early, thin data a regularised correlation map is more robust than an
  * unstable logistic fit, and it stays interpretable for review.
  *
- * On the current data snapshot vb_global_vote_outcomes is EMPTY, so this returns
- * { ok: false, reason: 'insufficient_outcomes' } and v4 keeps running on priors.
+ * As of 2026-07-04 vb_global_vote_outcomes holds 1,459 rows — MIN_CALIBRATION_SAMPLE
+ * (500) is exceeded and this hook returns real suggestions. Caveat before promoting
+ * one: the label below (post_final_payout_sbd >= 1 SBD) is a proxy that does NOT rank
+ * curation efficiency (measured 2026-07-04: label-"bad" votes had *higher* median
+ * sp_per_vp than label-"good" ones). Treat suggestions as directional until the
+ * v5 efficiency target (realized SP per VP) replaces this label.
  */
 
 import type { V4Calibration } from "../chain/opportunityScoreV4.js";

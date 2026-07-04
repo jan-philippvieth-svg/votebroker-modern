@@ -14,6 +14,10 @@ import { createSteemClient } from "./steemBroadcaster.js";
 import { fetchLiveSbdPerSteem } from "./steemAccount.js";
 import { getDb } from "../db/index.js";
 
+// NOTE: estimates stored here (estimated_sp_*) are deliberately RAW — no bias
+// correction — so model-error metrics keep a clean baseline. The user-facing
+// forecast applies WEIGHT_BIAS_CORRECTION separately (steemPendingCuration.ts,
+// ADR-007).
 const CURATION_FACTOR = 0.20;
 const ENRICH_CONCURRENCY = 15;
 

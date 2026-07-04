@@ -9,7 +9,7 @@
  *   'estimate' — curation-model SP estimate for an ACTUAL vote.
  *                decision_id = 'est:'||voter||'/'||author||'/'||permlink.
  *
- * Strictly additive (ADR-007): the legacy columns (v4_*, post_score in
+ * Strictly additive (ADR-006): the legacy columns (v4_*, post_score in
  * vb_copilot_shadow_runs; estimated_sp_* in vb_global_vote_outcomes) stay the source
  * of truth for existing readers. This table is a parallel write target, backfilled
  * once from those columns with NO chain re-scan, then kept fresh by dual-writes.

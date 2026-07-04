@@ -7,6 +7,7 @@ import { registerConsentRoutes } from "./consent/routes.js";
 import { registerCurationRoutes, registerUserSettingsRoutes } from "./curation/routes.js";
 import { getDb } from "./db/index.js";
 import { syncPostOutcomesFromGvo } from "./chain/postOutcomes.js";
+import { backfillModelPredictions } from "./chain/modelPredictions.js";
 import { registerOperatorRoutes } from "./operator/routes.js";
 import { registerRoutes, registerTodayVotesRoute } from "./routes.js";
 import { registerAdminRoutes } from "./admin/routes.js";
@@ -90,6 +91,16 @@ try {
   syncPostOutcomesFromGvo(getDb(), log);
 } catch (err) {
   log.warn({ err }, "[PostOutcomes] startup backfill failed (non-fatal)");
+}
+
+// Phase 2: backfill/reconcile the long-format model-prediction table from the
+// legacy wide columns (vb_copilot_shadow_runs.v4_*, gvo.estimated_sp_*).
+// Idempotent pure-SQL merge — safe on every boot; live dual-writes keep it fresh
+// between boots (copilotShadowJob for decisions, payoutSync for estimates).
+try {
+  backfillModelPredictions(getDb(), log);
+} catch (err) {
+  log.warn({ err }, "[ModelPredictions] startup backfill failed (non-fatal)");
 }
 
 // Schedulers that only register a setTimeout (no immediate I/O) — safe to start now.

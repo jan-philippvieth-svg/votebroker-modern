@@ -22,6 +22,7 @@ import { calcOpportunityScoreV4, V4_VERSION, type V4Result, type V4Params } from
 import { MIN_GROWTH_FACTOR_SAMPLE } from "./signalCompute.js";
 import { getPostCacheMetrics } from "../chain/postCache.js";
 import { vpCostBps, dynamicBudgetPct } from "../curation/budgetMath.js";
+import { upsertModelPrediction } from "../chain/modelPredictions.js";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -576,7 +577,50 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
   `);
 
   // V4_NULL first so rows without a candidate still bind the v4 params (never undefined).
-  getDb().transaction(() => { for (const row of rows) insert.run({ ...V4_NULL, ...row }); })();
+  // Phase 2 dual-write: every candidate-bearing decision is mirrored into the
+  // long-format vb_model_predictions table (one row per model, skips included —
+  // needed for recall / false-negative analysis). Same semantics as the startup
+  // backfill in chain/modelPredictions.ts; vb_copilot_shadow_runs stays the
+  // source of truth for existing readers (ADR-006, strictly additive).
+  const db = getDb();
+  db.transaction(() => {
+    for (const row of rows) insert.run({ ...V4_NULL, ...row });
+    for (const row of rows) {
+      if (!row.author || !row.permlink) continue;
+      upsertModelPrediction(db, {
+        decisionId:         row.id,
+        model:              "v3",
+        contextKind:        "decision",
+        voter:              row.username,
+        author:             row.author,
+        permlink:           row.permlink,
+        decisionType:       row.decision,
+        wouldVote:          row.decision === "would_vote" ? 1 : 0,
+        score:              row.post_score,
+        suggestedWeightBps: row.suggested_weight_bps,
+        expectedValueSbd:   row.expected_vote_usd,
+        rawJson:            row.signals_json,
+        predictedAt:        row.run_at,
+      });
+      // v4 shares the decision_id; weight/EV stay NULL — v4 scores quality only.
+      if (row.v4_decision != null) {
+        upsertModelPrediction(db, {
+          decisionId:   row.id,
+          model:        "v4",
+          modelVersion: row.v4_version ?? null,
+          contextKind:  "decision",
+          voter:        row.username,
+          author:       row.author,
+          permlink:     row.permlink,
+          decisionType: row.v4_decision,
+          wouldVote:    row.v4_decision === "would_vote" ? 1 : 0,
+          score:        row.v4_score ?? null,
+          rawJson:      row.v4_components ?? null,
+          predictedAt:  row.run_at,
+        });
+      }
+    }
+  })();
 
   const wouldVote = rows.filter(r => r.decision === "would_vote").length;
   const skipped   = rows.length - wouldVote;

@@ -7,8 +7,9 @@
  *   get_account_history  →  vote ops (last 7d) + curation_reward ops (last 30d)
  *   get_content          →  pending_payout_value + active_votes per post
  *
- * Formula per post:
- *   user_curation_usd = pending_payout_value_sbd * 0.25 * (user_rshares / sum_rshares)
+ * Formula per post (weight model, product default — see ADR-007):
+ *   user_curation_sp = pending_payout_sbd * 0.20 * (user_weight / sum_weight)
+ *                      / sbd_per_steem * WEIGHT_BIAS_CORRECTION
  *
  * Results are cached per user for 10 minutes.
  */
@@ -83,6 +84,12 @@ export interface PendingCurationResult {
 
   computedAt:   string;         // ISO — so UI can show "as of …"
 }
+
+// ── Calibration ───────────────────────────────────────────────────────────────
+// Empirical bias correction for the weight model (ADR-007, 2026-07-04):
+// median(est/real) = 1.123 on 1,060 realized votes, stable across delay bands.
+// Exported so tests and the research dashboard can reference the exact factor.
+export const WEIGHT_BIAS_CORRECTION = 0.89;
 
 // ── In-memory cache ───────────────────────────────────────────────────────────
 
@@ -282,9 +289,17 @@ export async function fetchPendingCuration(
     // pending_payout_value already encodes the convergent_linear author curve, making
     // it the best pool proxy. The effective curation fraction is ~20% of pending_payout.
     // (Nominal 50% curation split reduced by the convergent_square_root curve effects.)
-    const estimatedSp   = Math.round(payout * 0.20 * shareW / sbdPerSteem * 1_000) / 1_000;
+    //
+    // WEIGHT_BIAS_CORRECTION: on 1,060 realized votes (2026-07-04) the weight model
+    // over-estimates by a stable median +12.3% (est/real = 1.123, constant across all
+    // delay bands) → ×0.89 aligns the median forecast with realized outcomes. Applied
+    // ONLY here (user-facing forecast); the stored validation estimates in
+    // vb_global_vote_outcomes.estimated_sp_* stay raw so future bias measurements
+    // keep a clean baseline. rshares stays uncorrected: comparison-only, and its bias
+    // grows with vote delay (+10%…+81%), so no constant factor fits. See ADR-007.
+    const estimatedSp   = Math.round(payout * 0.20 * shareW * WEIGHT_BIAS_CORRECTION / sbdPerSteem * 1_000) / 1_000;
     const estimatedSpR  = Math.round(payout * 0.20 * shareR / sbdPerSteem * 1_000) / 1_000;
-    const estimatedSbd  = Math.round(payout * 0.20 * shareW * 10_000) / 10_000;
+    const estimatedSbd  = Math.round(payout * 0.20 * shareW * WEIGHT_BIAS_CORRECTION * 10_000) / 10_000;
 
     pendingPosts.push({
       author:      unique[index].author,

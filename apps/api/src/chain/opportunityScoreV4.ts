@@ -42,8 +42,10 @@
  *
  * Weights are PRIORS, seeded from production correlations + the March EDA. They are
  * meant to be re-fit from vb_global_vote_outcomes once enough realized outcomes
- * accrue — see deriveV4Calibration(). On the current data snapshot that table is
- * empty, so v4 runs on priors and says so.
+ * accrue — see deriveV4Calibration(). As of 2026-07-04 that table holds 1,459 rows
+ * (1,223 with realized curation SP) — past MIN_CALIBRATION_SAMPLE, so a data-driven
+ * re-fit is unblocked. Note the calibration label (post payout ≥ 1 SBD) is a proxy
+ * with known limits; the v5 plan replaces it with realized curation efficiency.
  */
 
 export const V4_VERSION = "v4.1-priors";
