@@ -20,3 +20,6 @@ tools/showcase/debug.png
 # Local SQLite working copies (prod DB is the Docker volume votebroker_data)
 apps/api/data/
 apps/api/votebroker.db
+
+# Auto-generierte Devlog-Drafts bei lokalem API-Lauf (CONTENT_DIR-Fallback; kanonisch im Docker-Volume)
+apps/api/docs/content/
