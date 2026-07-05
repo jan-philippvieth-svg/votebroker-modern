@@ -1067,7 +1067,17 @@ export async function getCurationDna(username: string, maxVotes = 500, token?: s
     `${API_BASE}/api/curation/dna?username=${encodeURIComponent(username)}&maxVotes=${maxVotes}`,
     { headers: token ? { session: token } : {} }
   );
-  if (!response.ok) throw new Error("Vote-DNA konnte nicht geladen werden.");
+  if (!response.ok) {
+    // Surface the real status + server detail (locale-neutral) so a failed
+    // capture/load is diagnosable instead of swallowing it behind one string.
+    let detail = "";
+    try {
+      const body = await response.json() as { error?: string; detail?: unknown };
+      const parts = [body.error, typeof body.detail === "string" ? body.detail : undefined].filter(Boolean);
+      if (parts.length) detail = ` — ${parts.join(": ")}`;
+    } catch { /* non-JSON body */ }
+    throw new Error(`HTTP ${response.status}${detail}`);
+  }
   return response.json();
 }
 

@@ -316,7 +316,7 @@ export function CurationDnaPanel(props: {
   if (props.loading) {
     return (
       <section className="auth-bar">
-        <div><span>Vote-DNA</span><strong>Analysiere Voting-Historie...</strong></div>
+        <div><span>{t("dnaLoadingLabel")}</span><strong>{t("dnaLoadingText")}</strong></div>
       </section>
     );
   }
@@ -325,14 +325,17 @@ export function CurationDnaPanel(props: {
     return (
       <div style={{ maxWidth: "860px", margin: "0 auto" }}>
         <div style={{ background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: "10px", padding: "1rem 1.25rem", marginBottom: "1.5rem" }}>
-          <strong style={{ color: "#dc2626", fontSize: "0.9rem" }}>Fehler beim Laden der Vote-Historie</strong>
-          <p style={{ color: "#607078", fontSize: "0.82rem", margin: "0.25rem 0 0.75rem" }}>{props.error}</p>
+          <strong style={{ color: "#dc2626", fontSize: "0.9rem" }}>{t("dnaLoadErrorTitle")}</strong>
+          <p style={{ color: "#607078", fontSize: "0.82rem", margin: "0.25rem 0 0.5rem" }}>{t("dnaLoadErrorBody")}</p>
+          {props.error && (
+            <p style={{ color: "#94a3b8", fontFamily: "monospace", fontSize: "0.72rem", margin: "0 0 0.75rem" }}>{props.error}</p>
+          )}
           <button
             type="button"
             onClick={props.onGenerateVotes}
             style={{ background: "#fff", border: "1px solid #fca5a5", borderRadius: "6px", color: "#dc2626", cursor: "pointer", fontSize: "0.78rem", fontWeight: 600, padding: "0.3rem 0.75rem" }}
           >
-            ↻ Erneut versuchen
+            {t("dnaRetry")}
           </button>
         </div>
         <InlineStrategyEditor
