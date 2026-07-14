@@ -663,6 +663,131 @@ function getShadowOutcomes(goodPayoutThreshold: number, goodVoteThreshold: numbe
     benchmarkReady: totalResolved >= 200,
   };
 
+  // ── Matched cohort — v3 vs v4 auf identischen Kandidaten ──────────────────────
+  // Nur Rows, die BEIDE Modelle gescort haben und die resolved sind. Das ist der
+  // einzige faire Modellvergleich; der Gesamtbestand (v3: alle resolved Rows) ist
+  // eine Prognose über unterschiedliche Zeiträume und wird im UI so markiert.
+  type MatchedRow = {
+    decision: string; v4_decision: string;
+    resolved_payout_sbd: number; cf_curation_sp: number | null;
+  };
+  const matchedRows = db.prepare(`
+    SELECT decision, v4_decision, resolved_payout_sbd, cf_curation_sp
+    FROM vb_copilot_shadow_runs
+    WHERE outcome_status = 'resolved'
+      AND v4_decision IN ('would_vote', 'skip_score', 'skip_hard')
+      AND decision IN ('would_vote', 'skip_score', 'skip_budget')
+      AND author IS NOT NULL AND permlink IS NOT NULL
+  `).all() as MatchedRow[];
+
+  const median = (xs: number[]): number | null => {
+    if (xs.length === 0) return null;
+    const s = [...xs].sort((a, b) => a - b);
+    const mid = Math.floor(s.length / 2);
+    const m = s.length % 2 === 1 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+    return Math.round(m * 1000) / 1000;
+  };
+  const pct   = (a: number, b: number) => b > 0 ? Math.round((a / b) * 10000) / 100 : null;
+  const prf = (mtp: number, mfp: number, mfn: number) => {
+    const p = (mtp + mfp) > 0 ? Math.round((mtp / (mtp + mfp)) * 10000) / 100 : null;
+    const r = (mtp + mfn) > 0 ? Math.round((mtp / (mtp + mfn)) * 10000) / 100 : null;
+    const f = p !== null && r !== null && (p + r) > 0
+      ? Math.round((2 * p * r / (p + r)) * 100) / 100 : null;
+    return { precision: p, recall: r, f1: f };
+  };
+
+  // Kennzahlen eines Modells über eine Row-Menge, bei gegebener Payout-Schwelle.
+  const modelSide = (rows: MatchedRow[], votes: (r: MatchedRow) => boolean, thr: number) => {
+    let mtp = 0, mfp = 0, mfn = 0, mtn = 0;
+    const votePayouts: number[] = [], skipPayouts: number[] = [], voteCfSp: number[] = [];
+    let goodPayoutSum = 0, capturedPayoutSum = 0;
+    for (const r of rows) {
+      const isGood = r.resolved_payout_sbd >= thr;
+      const isVote = votes(r);
+      if (isVote) {
+        votePayouts.push(r.resolved_payout_sbd);
+        if (r.cf_curation_sp !== null) voteCfSp.push(r.cf_curation_sp);
+      } else {
+        skipPayouts.push(r.resolved_payout_sbd);
+      }
+      if (isGood) {
+        goodPayoutSum += r.resolved_payout_sbd;
+        if (isVote) capturedPayoutSum += r.resolved_payout_sbd;
+      }
+      if (isVote && isGood)   mtp++;
+      if (isVote && !isGood)  mfp++;
+      if (!isVote && isGood)  mfn++;
+      if (!isVote && !isGood) mtn++;
+    }
+    const medVote = median(votePayouts);
+    const medSkip = median(skipPayouts);
+    return {
+      confusionMatrix: { tp: mtp, fp: mfp, fn: mfn, tn: mtn },
+      metrics: prf(mtp, mfp, mfn),
+      voteRatePct:     pct(votePayouts.length, rows.length),
+      // Meridian = Median-Payout: robuste Mitte statt Ausreißer-anfälligem Ø.
+      meridianVote:    medVote,
+      meridianSkip:    medSkip,
+      // Trennschärfe: wie viel höher liegt der Meridian gevoteter Posts?
+      separation:      medVote !== null && medSkip !== null && medSkip > 0
+        ? Math.round((medVote / medSkip) * 100) / 100 : null,
+      // Wertgewichteter Recall: Anteil des Payout-Werts guter Posts, den das Modell erwischt hat.
+      captureRatePct:  goodPayoutSum > 0 ? Math.round((capturedPayoutSum / goodPayoutSum) * 10000) / 100 : null,
+      avgCfSpPerVote:  voteCfSp.length > 0
+        ? Math.round((voteCfSp.reduce((s, v) => s + v, 0) / voteCfSp.length) * 10000) / 10000 : null,
+    };
+  };
+
+  const v3Votes = (r: MatchedRow) => r.decision === "would_vote";
+  const v4Votes = (r: MatchedRow) => r.v4_decision === "would_vote";
+
+  // Agreement-Zellen: Wo widersprechen sich die Modelle — und wer hatte recht?
+  const cellStats = (rows: MatchedRow[]) => ({
+    n: rows.length,
+    medianPayout: median(rows.map(r => r.resolved_payout_sbd)),
+    goodPct: pct(rows.filter(r => r.resolved_payout_sbd >= goodPayoutThreshold).length, rows.length),
+  });
+  const matchedGood = matchedRows.filter(r => r.resolved_payout_sbd >= goodPayoutThreshold).length;
+
+  const matched = matchedRows.length === 0 ? null : {
+    n: matchedRows.length,
+    baseRateGoodPct: pct(matchedGood, matchedRows.length),
+    v3: modelSide(matchedRows, v3Votes, goodPayoutThreshold),
+    v4: modelSide(matchedRows, v4Votes, goodPayoutThreshold),
+    agreement: {
+      agreementPct: pct(matchedRows.filter(r => v3Votes(r) === v4Votes(r)).length, matchedRows.length),
+      bothVote: cellStats(matchedRows.filter(r =>  v3Votes(r) &&  v4Votes(r))),
+      bothSkip: cellStats(matchedRows.filter(r => !v3Votes(r) && !v4Votes(r))),
+      onlyV3:   cellStats(matchedRows.filter(r =>  v3Votes(r) && !v4Votes(r))),
+      onlyV4:   cellStats(matchedRows.filter(r => !v3Votes(r) &&  v4Votes(r))),
+    },
+    // Operating-Point-Analyse: P/R/F1 beider Modelle über die Payout-Schwelle.
+    // Die Entscheidungen sind fix (Shadow-Log), nur das "gut"-Label wandert.
+    sweep: [0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0].map(thr => ({
+      threshold: thr,
+      baseRatePct: pct(matchedRows.filter(r => r.resolved_payout_sbd >= thr).length, matchedRows.length),
+      v3: modelSide(matchedRows, v3Votes, thr).metrics,
+      v4: modelSide(matchedRows, v4Votes, thr).metrics,
+    })),
+  };
+
+  // ── Meridian über den Gesamtbestand (v3, alle resolved Rows) ───────────────────
+  type PayoutRow = { decision: string; resolved_payout_sbd: number };
+  const fullPayoutRows = db.prepare(`
+    SELECT decision, resolved_payout_sbd
+    FROM vb_copilot_shadow_runs
+    WHERE outcome_status = 'resolved'
+      AND decision IN ('would_vote', 'skip_score', 'skip_budget')
+      AND author IS NOT NULL AND permlink IS NOT NULL
+  `).all() as PayoutRow[];
+  const fullGood = fullPayoutRows.filter(r => r.resolved_payout_sbd >= goodPayoutThreshold).length;
+  const meridian = {
+    all:  median(fullPayoutRows.map(r => r.resolved_payout_sbd)),
+    vote: median(fullPayoutRows.filter(r => r.decision === "would_vote").map(r => r.resolved_payout_sbd)),
+    skip: median(fullPayoutRows.filter(r => r.decision !== "would_vote").map(r => r.resolved_payout_sbd)),
+    baseRateGoodPct: pct(fullGood, fullPayoutRows.length),
+  };
+
   return {
     thresholds: { goodPayoutThreshold, goodVoteThreshold },
     resolution: {
@@ -674,6 +799,8 @@ function getShadowOutcomes(goodPayoutThreshold: number, goodVoteThreshold: numbe
     confusionMatrix: { tp, fp, fn, tn },
     metrics: { precision, recall, f1 },
     v4,
+    matched,
+    meridian,
     timeline,
     readiness,
     missedOpportunities: fn,

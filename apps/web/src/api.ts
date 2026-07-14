@@ -1565,6 +1565,41 @@ export interface ShadowV4 extends ShadowModelMetrics {
   pending: number;               // v4 rows logged but not yet resolved
 }
 
+// Kennzahlen eines Modells (v3 oder v4) über eine feste Row-Menge.
+export interface MatchedModelSide {
+  confusionMatrix: { tp: number; fp: number; fn: number; tn: number };
+  metrics: { precision: number | null; recall: number | null; f1: number | null };
+  voteRatePct:    number | null;
+  meridianVote:   number | null;  // Median-Payout gevoteter Posts (SBD)
+  meridianSkip:   number | null;  // Median-Payout geskippter Posts (SBD)
+  separation:     number | null;  // meridianVote / meridianSkip
+  captureRatePct: number | null;  // wertgewichteter Recall
+  avgCfSpPerVote: number | null;  // counterfactual Curation-SP pro Vote
+}
+
+export interface MatchedCellStats { n: number; medianPayout: number | null; goodPct: number | null }
+
+// Direkter Modellvergleich: v3 und v4 auf identischen resolved Kandidaten.
+export interface MatchedComparison {
+  n: number;
+  baseRateGoodPct: number | null;
+  v3: MatchedModelSide;
+  v4: MatchedModelSide;
+  agreement: {
+    agreementPct: number | null;
+    bothVote: MatchedCellStats;
+    bothSkip: MatchedCellStats;
+    onlyV3:   MatchedCellStats;
+    onlyV4:   MatchedCellStats;
+  };
+  sweep: Array<{
+    threshold: number;
+    baseRatePct: number | null;
+    v3: { precision: number | null; recall: number | null; f1: number | null };
+    v4: { precision: number | null; recall: number | null; f1: number | null };
+  }>;
+}
+
 export interface ShadowOutcomes {
   thresholds: { goodPayoutThreshold: number; goodVoteThreshold: number };
   resolution: { resolved: number; missing: number; error: number; unresolved: number };
@@ -1574,6 +1609,8 @@ export interface ShadowOutcomes {
   bestMissed: ShadowMissedPost[];
   avgByDecision: Record<string, { avgPayout: number | null; n: number }>;
   v4?: ShadowV4;   // research model, side-by-side; absent/empty until v4 runs in prod
+  matched?: MatchedComparison | null;  // fairer Vergleich auf identischen Rows
+  meridian?: { all: number | null; vote: number | null; skip: number | null; baseRateGoodPct: number | null };
   // Research timeline — how far the resolver is from producing new ground truth.
   timeline?: {
     resolved: number;

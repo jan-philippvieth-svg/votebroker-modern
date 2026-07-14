@@ -14,6 +14,7 @@ import {
   type LiveVoteReport, type ModelErrorMetrics, type DelayVsPostBucket,
   type VoteScatterPoint,
   type ShadowOutcomes, type ShadowMissedPost,
+  type MatchedComparison, type MatchedModelSide, type MatchedCellStats,
   type AuthorTrustRanking, type AuthorTrustEntry,
   type SystemMetrics,
   PROMO_LOCALES,
@@ -1553,65 +1554,247 @@ function DataReadinessPanel({ r }: { r: NonNullable<ShadowOutcomes["readiness"]>
   );
 }
 
-// ── Shadow Outcome Box (Section E) ────────────────────────────────────────────
+// ── Modell-Arena: v3 vs. v4 ───────────────────────────────────────────────────
+// Zwei hart getrennte Sichten:
+//   „Direkter Vergleich" — beide Modelle auf identischen resolved Kandidaten
+//                          (nur Rows, die v3 UND v4 gescort haben). Ground Truth.
+//   „Prognose"           — v3 über den Gesamtbestand vs. v4 über seine eigenen
+//                          Rows; unterschiedliche Zeiträume → nur Näherung.
 
-function ShadowOutcomeSection({ session }: { session: AuthSession }) {
-  const [data, setData]               = useState<ShadowOutcomes | null>(null);
-  const [loading, setLoading]         = useState(true);
-  const [error, setError]             = useState<string | null>(null);
-  const [triggering, setTriggering]   = useState(false);
-  const [triggerMsg, setTriggerMsg]   = useState<string | null>(null);
-  const [payoutThr, setPayoutThr]     = useState(1.0);
-  const [voteThr, setVoteThr]         = useState(5);
+type ArenaMode = "matched" | "forecast";
 
-  const load = () => {
-    setLoading(true);
-    fetchShadowOutcomes(session.token, { goodPayoutThreshold: payoutThr, goodVoteThreshold: voteThr })
-      .then(r => { setData(r); setLoading(false); })
-      .catch(e => { setError(e instanceof Error ? e.message : "Fehler"); setLoading(false); });
-  };
+function fmtPctOrDash(v: number | null | undefined): string { return v != null ? `${v}%` : "—"; }
 
-  useEffect(() => { load(); }, [payoutThr, voteThr]);
+function DeltaChip({ a, b }: { a: number | null | undefined; b: number | null | undefined }) {
+  if (a == null || b == null) return null;
+  const d = Math.round((a - b) * 10) / 10;
+  const col = d > 0 ? C.ok : d < 0 ? C.err : C.dim;
+  return <span style={{ ...tagStyle(col), fontSize: "0.66rem" }}>{d >= 0 ? "+" : ""}{d}pp vs v3</span>;
+}
 
-  const triggerResolve = async () => {
-    setTriggering(true);
-    try {
-      const r = await triggerShadowOutcomeResolver(session.token);
-      setTriggerMsg(r.message);
-      setTimeout(() => { setTriggerMsg(null); load(); }, 5000);
-    } catch (e) {
-      setTriggerMsg(e instanceof Error ? e.message : "Fehler");
-    } finally {
-      setTriggering(false);
+function MiniConfusion({ cm }: { cm: { tp: number; fp: number; fn: number; tn: number } }) {
+  const cell = (label: string, v: number, col: string) => (
+    <div style={{ background: col + "12", border: `1px solid ${col}33`, borderRadius: "5px", padding: "0.25rem 0.4rem", textAlign: "center" as const }}>
+      <div style={{ color: C.dim, fontSize: "0.62rem", fontWeight: 600 }}>{label}</div>
+      <div style={{ color: col, fontWeight: 700, fontSize: "0.85rem" }}>{v.toLocaleString("de-DE")}</div>
+    </div>
+  );
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.3rem" }}>
+      {cell("TP · Vote war gut", cm.tp, C.ok)}
+      {cell("FP · VP verbrannt", cm.fp, C.err)}
+      {cell("FN · verpasst", cm.fn, C.warn)}
+      {cell("TN · korrekt geskippt", cm.tn, C.dim)}
+    </div>
+  );
+}
+
+// Gemeinsame Form für beide Sichten — matched liefert alle Felder, forecast nur cm + metrics.
+interface ArenaSide {
+  cm: { tp: number; fp: number; fn: number; tn: number };
+  metrics: { precision: number | null; recall: number | null; f1: number | null };
+  n: number;
+  voteRatePct?: number | null;
+  meridianVote?: number | null;
+  meridianSkip?: number | null;
+  separation?: number | null;
+  captureRatePct?: number | null;
+}
+
+function ArenaModelCard({ title, color, side, reference }: {
+  title: string; color: string; side: ArenaSide; reference?: ArenaSide;
+}) {
+  const m = side.metrics;
+  const metricRow = (label: string, v: number | null, refV: number | null | undefined) => (
+    <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: "0.4rem" }}>
+      <span style={{ ...lbl, margin: 0 }}>{label}</span>
+      <span style={{ display: "flex", alignItems: "baseline", gap: "0.35rem" }}>
+        {reference && <DeltaChip a={v} b={refV} />}
+        <span style={{ color: v !== null && v >= 60 ? C.ok : C.warn, fontWeight: 800, fontSize: "1.15rem" }}>{fmtPctOrDash(v)}</span>
+      </span>
+    </div>
+  );
+  return (
+    <div style={{ ...card, margin: 0, borderTop: `3px solid ${color}` }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.5rem" }}>
+        <span style={{ color, fontWeight: 800, fontSize: "0.9rem" }}>{title}</span>
+        <span style={{ color: C.dim, fontSize: "0.7rem" }}>n = {side.n.toLocaleString("de-DE")}</span>
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: "0.3rem", marginBottom: "0.6rem" }}>
+        {metricRow("Precision", m.precision, reference?.metrics.precision)}
+        {metricRow("Recall",    m.recall,    reference?.metrics.recall)}
+        {metricRow("F1-Score",  m.f1,        reference?.metrics.f1)}
+      </div>
+      <MiniConfusion cm={side.cm} />
+      {(side.voteRatePct != null || side.meridianVote != null || side.captureRatePct != null) && (
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.3rem 0.6rem", marginTop: "0.6rem", fontSize: "0.74rem" }}>
+          {side.voteRatePct != null && (
+            <span style={{ color: C.dim }}>Vote-Rate <b style={{ color: C.text }}>{side.voteRatePct}%</b></span>
+          )}
+          {side.captureRatePct != null && (
+            <span style={{ color: C.dim }}>Capture-Rate <b style={{ color: C.text }}>{side.captureRatePct}%</b></span>
+          )}
+          {side.meridianVote != null && (
+            <span style={{ color: C.dim }}>Meridian Vote <b style={{ color: C.ok }}>{side.meridianVote.toFixed(2)} SBD</b></span>
+          )}
+          {side.meridianSkip != null && (
+            <span style={{ color: C.dim }}>Meridian Skip <b style={{ color: C.text }}>{side.meridianSkip.toFixed(2)} SBD</b></span>
+          )}
+          {side.separation != null && (
+            <span style={{ color: C.dim, gridColumn: "1 / -1" }}>
+              Trennschärfe <b style={{ color: C.purple }}>{side.separation.toFixed(1)}×</b> (Meridian Vote ÷ Skip)
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Disagreement-Analyse: wo widersprechen sich die Modelle, und wer hatte recht?
+function AgreementPanel({ ag, n, thr }: { ag: NonNullable<MatchedComparison>["agreement"]; n: number; thr: number }) {
+  const cell = (label: string, s: MatchedCellStats, col: string) => (
+    <div style={{ background: col + "0e", border: `1px solid ${col}33`, borderRadius: "6px", padding: "0.5rem 0.6rem" }}>
+      <div style={{ color: col, fontWeight: 700, fontSize: "0.75rem", marginBottom: "0.2rem" }}>{label}</div>
+      <div style={{ color: C.text, fontSize: "0.78rem" }}>
+        n = <b>{s.n.toLocaleString("de-DE")}</b>
+        <span style={{ color: C.dim }}> · Median {s.medianPayout !== null ? s.medianPayout.toFixed(2) + " SBD" : "—"}</span>
+      </div>
+      <div style={{ color: C.dim, fontSize: "0.72rem" }}>davon gut (≥{thr} SBD): <b style={{ color: s.goodPct !== null && s.goodPct >= 50 ? C.ok : C.warn }}>{fmtPctOrDash(s.goodPct)}</b></div>
+    </div>
+  );
+  // Wer hatte bei Widerspruch recht? onlyV3 gut → v4 hat zu streng geskippt;
+  // onlyV3 schlecht → v4s Ablehnung war berechtigt.
+  const verdict = (() => {
+    if (ag.onlyV3.n === 0 && ag.onlyV4.n === 0) return "Keine Widersprüche in der Kohorte.";
+    const parts: string[] = [];
+    if (ag.onlyV3.n > 0) {
+      const g = ag.onlyV3.goodPct ?? 0;
+      parts.push(g < 50
+        ? `Wo nur v3 votet, sind nur ${g}% der Posts gut — v4s Skips waren überwiegend berechtigt.`
+        : `Wo nur v3 votet, sind ${g}% der Posts gut — v4 skippt hier zu streng.`);
     }
-  };
+    if (ag.onlyV4.n > 0) {
+      const g = ag.onlyV4.goodPct ?? 0;
+      parts.push(g >= 50
+        ? `Wo nur v4 votet, sind ${g}% gut (Median ${ag.onlyV4.medianPayout?.toFixed(1) ?? "—"} SBD) — v4 erwischt Perlen, die v3 ablehnt.`
+        : `Wo nur v4 votet, sind nur ${g}% gut — v4 votet hier zu großzügig.`);
+    }
+    return parts.join(" ");
+  })();
+  return (
+    <div style={{ marginTop: "0.75rem" }}>
+      <p style={{ ...lbl, margin: "0 0 0.4rem" }}>
+        Wo widersprechen sich die Modelle? · Übereinstimmung {fmtPctOrDash(ag.agreementPct)} von {n.toLocaleString("de-DE")}
+      </p>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "0.5rem" }}>
+        {cell("Beide voten", ag.bothVote, C.ok)}
+        {cell("Nur v3 votet", ag.onlyV3, C.info)}
+        {cell("Nur v4 votet", ag.onlyV4, C.purple)}
+        {cell("Beide skippen", ag.bothSkip, C.dim)}
+      </div>
+      <p style={{ color: C.text, fontSize: "0.78rem", margin: "0.5rem 0 0", background: C.bg1, border: `1px solid ${C.border}`, borderRadius: "6px", padding: "0.4rem 0.6rem" }}>
+        ⚖ {verdict}
+      </p>
+    </div>
+  );
+}
 
-  if (loading) return <p style={{ color: C.dim, padding: "2rem", textAlign: "center" }}>Lade Shadow-Outcomes…</p>;
-  if (error || !data) return <p style={{ color: C.err, padding: "1rem" }}>{error ?? "Keine Daten"}</p>;
+// Operating-Point-Kurve: eine Metrik über die Payout-Schwelle, v3 vs. v4.
+// Handgerolltes SVG wie Sparkline/DiscoveryScatter — keine Chart-Lib im Projekt.
+function SweepChart({ sweep, metric, currentThr, title }: {
+  sweep: NonNullable<MatchedComparison>["sweep"];
+  metric: "precision" | "recall" | "f1";
+  currentThr: number;
+  title: string;
+}) {
+  const W = 320, H = 180, padL = 34, padR = 30, padT = 12, padB = 26;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const x = (i: number) => padL + (sweep.length > 1 ? (i / (sweep.length - 1)) * plotW : plotW / 2);
+  const y = (v: number) => padT + (1 - v / 100) * plotH;
+  const line = (pick: (s: typeof sweep[number]) => number | null) =>
+    sweep.map((s, i) => ({ i, v: pick(s) })).filter(p => p.v !== null) as Array<{ i: number; v: number }>;
+  const v3pts = line(s => s.v3[metric]);
+  const v4pts = line(s => s.v4[metric]);
+  const path = (pts: Array<{ i: number; v: number }>) => pts.map((p, k) => `${k === 0 ? "M" : "L"}${x(p.i).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
+  const curIdx = sweep.findIndex(s => s.threshold === currentThr);
+  return (
+    <div>
+      <p style={{ ...lbl, margin: "0 0 0.25rem" }}>{title}</p>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", maxWidth: W, display: "block" }}>
+        {[0, 25, 50, 75, 100].map(t => (
+          <g key={t}>
+            <line x1={padL} y1={y(t)} x2={padL + plotW} y2={y(t)} stroke={C.border} strokeWidth="0.5" strokeDasharray="2 3" />
+            <text x={padL - 5} y={y(t) + 3} textAnchor="end" fontSize="8.5" fill={C.dim}>{t}</text>
+          </g>
+        ))}
+        {sweep.map((s, i) => (
+          <text key={i} x={x(i)} y={padT + plotH + 13} textAnchor="middle" fontSize="8.5" fill={C.dim}>{s.threshold}</text>
+        ))}
+        <text x={padL + plotW / 2} y={H - 2} textAnchor="middle" fontSize="8.5" fill={C.dim}>„gut"-Schwelle (SBD)</text>
+        {curIdx >= 0 && (
+          <line x1={x(curIdx)} y1={padT} x2={x(curIdx)} y2={padT + plotH} stroke={C.warn} strokeWidth="1" strokeDasharray="3 3" />
+        )}
+        <path d={path(v3pts)} fill="none" stroke={C.info}   strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+        <path d={path(v4pts)} fill="none" stroke={C.purple} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+        {v3pts.map(p => <circle key={`a${p.i}`} cx={x(p.i)} cy={y(p.v)} r="2.6" fill={C.info} />)}
+        {v4pts.map(p => <circle key={`b${p.i}`} cx={x(p.i)} cy={y(p.v)} r="2.6" fill={C.purple} />)}
+        {v3pts.length > 0 && (
+          <text x={x(v3pts[v3pts.length - 1].i) + 4} y={y(v3pts[v3pts.length - 1].v) + 3} fontSize="9" fontWeight="700" fill={C.info}>v3</text>
+        )}
+        {v4pts.length > 0 && (
+          <text x={x(v4pts[v4pts.length - 1].i) + 4} y={y(v4pts[v4pts.length - 1].v) + 3} fontSize="9" fontWeight="700" fill={C.purple}>v4</text>
+        )}
+      </svg>
+    </div>
+  );
+}
 
-  const { confusionMatrix: cm, metrics, resolution, thresholds, bestMissed, avgByDecision } = data;
-  const v4 = data.v4;
-  const timeline  = data.timeline;
-  const readiness = data.readiness;
-  const delta = (a: number | null, b: number | null) =>
-    a !== null && b !== null ? `${a - b >= 0 ? "+" : ""}${Math.round((a - b) * 10) / 10}pp vs v3` : "—";
-  const totalResolvable = cm.tp + cm.fp + cm.fn + cm.tn;
+function ModelArenaSection({ shadow, payoutThr, setPayoutThr, onResolve, triggering, triggerMsg }: {
+  shadow: ShadowOutcomes;
+  payoutThr: number;
+  setPayoutThr: (v: number) => void;
+  onResolve: () => void;
+  triggering: boolean;
+  triggerMsg: string | null;
+}) {
+  const [mode, setMode] = useState<ArenaMode>("matched");
+  const matched = shadow.matched ?? null;
+  const v4 = shadow.v4;
+  const cmFull = shadow.confusionMatrix;
+  const v3FullN = cmFull.tp + cmFull.fp + cmFull.fn + cmFull.tn;
 
-  const matrixCell = (v: number, col: string) => (
-    <td style={{ padding: "0.4rem 0.8rem", textAlign: "center" as const, fontWeight: 700, fontSize: "1.1rem", color: col }}>{v}</td>
+  const modeBtn = (m: ArenaMode, label: string, col: string) => (
+    <button type="button" onClick={() => setMode(m)}
+      style={{ ...btnStyle(mode === m ? col : C.border), fontWeight: mode === m ? 700 : 400, fontSize: "0.8rem", padding: "0.35rem 0.8rem" }}>
+      {label}
+    </button>
   );
 
+  // Sichten normalisieren
+  const matchedV3: ArenaSide | null = matched ? { ...matched.v3, cm: matched.v3.confusionMatrix, n: matched.n } : null;
+  const matchedV4: ArenaSide | null = matched ? { ...matched.v4, cm: matched.v4.confusionMatrix, n: matched.n } : null;
+  const forecastV3: ArenaSide = {
+    cm: cmFull, metrics: shadow.metrics, n: v3FullN,
+    voteRatePct: v3FullN > 0 ? Math.round(((cmFull.tp + cmFull.fp) / v3FullN) * 1000) / 10 : null,
+    meridianVote: shadow.meridian?.vote ?? undefined,
+    meridianSkip: shadow.meridian?.skip ?? undefined,
+  };
+  const forecastV4: ArenaSide | null = v4 && v4.scored > 0 ? {
+    cm: v4.confusionMatrix, metrics: v4.metrics, n: v4.scored,
+    voteRatePct: v4.scored > 0 ? Math.round(((v4.confusionMatrix.tp + v4.confusionMatrix.fp) / v4.scored) * 1000) / 10 : null,
+  } : null;
+
   return (
-    <div style={{ ...card }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.75rem" }}>
-        <p style={{ ...lbl, margin: 0 }}>E — Shadow-Mode: Entscheidungsqualität</p>
+    <div style={card}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.6rem" }}>
+        <p style={{ ...lbl, margin: 0, fontSize: "0.78rem" }}>⚖ Modell-Arena — v3 vs. v4{v4?.version ? ` (${v4.version})` : ""}</p>
         <div style={{ display: "flex", gap: "0.4rem", alignItems: "center", flexWrap: "wrap" }}>
-          <label style={{ color: C.dim, fontSize: "0.73rem" }}>Payout-Schwelle (SBD)</label>
+          <label style={{ color: C.dim, fontSize: "0.73rem" }}>„gut" ab (SBD)</label>
           <input type="number" min="0.1" step="0.1" value={payoutThr}
             onChange={e => setPayoutThr(parseFloat(e.target.value) || 1.0)}
             style={{ width: "60px", fontSize: "0.77rem", padding: "0.2rem 0.3rem", border: `1px solid ${C.border}`, borderRadius: "4px", background: C.bg1, color: C.text }} />
-          <button onClick={load} style={btnStyle(C.info)}>↺ Neu berechnen</button>
-          <button onClick={() => void triggerResolve()} disabled={triggering} style={btnStyle(C.purple)}>
+          <button onClick={onResolve} disabled={triggering} style={btnStyle(C.purple)}>
             {triggering ? "Startet…" : "▶ Resolver jetzt"}
           </button>
         </div>
@@ -1623,164 +1806,103 @@ function ShadowOutcomeSection({ session }: { session: AuthSession }) {
         </div>
       )}
 
-      {/* Resolution status */}
-      <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
-        <KpiCard label="Resolved"   value={resolution.resolved}   color={C.ok}     />
-        <KpiCard label="Unresolved" value={resolution.unresolved} color={C.warn}   />
-        <KpiCard label="Missing"    value={resolution.missing}    color={C.dim}    />
-        <KpiCard label="Error"      value={resolution.error}      color={C.err}    />
+      {/* Sicht-Umschalter — die zentrale Unterscheidung, auf einen Blick */}
+      <div style={{ display: "flex", gap: "0.4rem", marginBottom: "0.5rem", flexWrap: "wrap" }}>
+        {modeBtn("matched",  "⚖ Direkter Vergleich · gleiche Kandidaten", C.ok)}
+        {modeBtn("forecast", "🔮 Prognose · Gesamtbestand", C.warn)}
       </div>
 
-      {/* Research Timeline + Data Readiness — research-platform maturity at a glance */}
-      {(timeline || readiness) && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem", marginBottom: "0.85rem" }}>
-          {timeline && <ResearchTimelinePanel t={timeline} />}
-          {readiness && <DataReadinessPanel r={readiness} />}
+      {mode === "matched" ? (
+        <div style={{ background: C.ok + "10", border: `1px solid ${C.ok}44`, borderRadius: "6px", padding: "0.45rem 0.7rem", marginBottom: "0.75rem" }}>
+          <span style={{ ...tagStyle(C.ok), marginRight: "0.5rem" }}>GROUND TRUTH</span>
+          <span style={{ color: C.text, fontSize: "0.78rem" }}>
+            Beide Modelle auf <b>denselben {matched ? matched.n.toLocaleString("de-DE") : 0} resolved Kandidaten</b> —
+            nur Rows, die v3 und v4 real nebeneinander gescort haben. Der einzige faire Vergleich.
+            {matched?.baseRateGoodPct != null && <> Basisrate „gut": <b>{matched.baseRateGoodPct}%</b>.</>}
+          </span>
+        </div>
+      ) : (
+        <div style={{ background: C.warn + "12", border: `1px solid ${C.warn}55`, borderRadius: "6px", padding: "0.45rem 0.7rem", marginBottom: "0.75rem" }}>
+          <span style={{ ...tagStyle(C.warn), marginRight: "0.5rem" }}>NUR PROGNOSE</span>
+          <span style={{ color: C.text, fontSize: "0.78rem" }}>
+            v3 über <b>{v3FullN.toLocaleString("de-DE")}</b> Rows (gesamte Historie), v4 über <b>{v4?.scored.toLocaleString("de-DE") ?? 0}</b> Rows
+            (erst seit v4-Deploy) — <b>unterschiedliche Zeiträume und Kandidatenmengen</b>. Trends ablesen, keine Modellentscheidung treffen.
+          </span>
         </div>
       )}
 
-      {totalResolvable === 0 ? (
+      {mode === "matched" && (!matched || matched.n === 0) ? (
         <p style={{ color: C.dim, fontSize: "0.82rem" }}>
-          Noch keine resolved Rows — Resolver läuft täglich um 06:00 UTC, oder manuell starten.
+          Noch keine gemeinsame Kohorte. {v4ReadinessHint(v4, shadow.timeline?.windowHours ?? 180)}
         </p>
-      ) : (
+      ) : mode === "matched" && matchedV3 && matchedV4 ? (
         <>
-          {/* Confusion Matrix */}
-          <p style={{ ...lbl, margin: "0 0 0.4rem" }}>Confusion Matrix (Schwelle: {thresholds.goodPayoutThreshold} SBD)</p>
-          <table style={{ borderCollapse: "collapse", marginBottom: "0.75rem", fontSize: "0.78rem" }}>
-            <thead>
-              <tr>
-                <th style={{ padding: "0.3rem 0.8rem", color: C.dim, fontWeight: 600 }}></th>
-                <th style={{ padding: "0.3rem 0.8rem", color: C.dim, fontWeight: 600, textAlign: "center" as const }}>Post war gut</th>
-                <th style={{ padding: "0.3rem 0.8rem", color: C.dim, fontWeight: 600, textAlign: "center" as const }}>Post war schlecht</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr style={{ borderBottom: `1px solid ${C.border}44` }}>
-                <td style={{ padding: "0.4rem 0.8rem", color: C.text, fontWeight: 600, fontSize: "0.77rem" }}>Hätte gevoted</td>
-                {matrixCell(cm.tp, C.ok)}
-                {matrixCell(cm.fp, C.err)}
-              </tr>
-              <tr>
-                <td style={{ padding: "0.4rem 0.8rem", color: C.text, fontWeight: 600, fontSize: "0.77rem" }}>Abgelehnt (skip)</td>
-                {matrixCell(cm.fn, C.warn)}
-                {matrixCell(cm.tn, C.ok)}
-              </tr>
-            </tbody>
-          </table>
-
-          {/* Labels */}
-          <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
-            <span style={tagStyle(C.ok)}>TP={cm.tp} True Positive</span>
-            <span style={tagStyle(C.err)}>FP={cm.fp} False Positive</span>
-            <span style={tagStyle(C.warn)}>FN={cm.fn} Missed</span>
-            <span style={tagStyle(C.dim)}>TN={cm.tn} True Negative</span>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(270px, 1fr))", gap: "0.75rem" }}>
+            <ArenaModelCard title="v3 · Produktionsmodell" color={C.info} side={matchedV3} />
+            <ArenaModelCard title="v4 · Forschungsmodell"  color={C.purple} side={matchedV4} reference={matchedV3} />
           </div>
-
-          {/* Metrics */}
-          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
-            <KpiCard label="Precision" value={metrics.precision !== null ? metrics.precision + "%" : "—"} color={metrics.precision !== null && metrics.precision >= 60 ? C.ok : C.warn} />
-            <KpiCard label="Recall"    value={metrics.recall    !== null ? metrics.recall    + "%" : "—"} color={metrics.recall    !== null && metrics.recall    >= 60 ? C.ok : C.warn} />
-            <KpiCard label="F1-Score"  value={metrics.f1        !== null ? metrics.f1        + "%" : "—"} color={metrics.f1        !== null && metrics.f1        >= 60 ? C.ok : C.warn} />
-            <KpiCard label="Verpasst"  value={data.missedOpportunities} color={C.warn} sub="False Negatives" />
-          </div>
-
-          {/* v4 research model — side-by-side with v3 on the same candidates */}
-          <div style={{ borderTop: `1px solid ${C.border}`, margin: "0.25rem 0 0.75rem", paddingTop: "0.6rem" }}>
-            <p style={{ ...lbl, margin: "0 0 0.4rem", color: C.purple }}>
-              v4 (Forschungsmodell, Shadow){v4?.version ? ` · ${v4.version}` : ""} — derselbe Kandidat, kein echter Vote
-            </p>
-            {!v4 || v4.scored === 0 ? (
-              <p style={{ color: C.dim, fontSize: "0.8rem" }}>
-                Noch keine resolved v4-Daten. {v4ReadinessHint(v4, timeline?.windowHours ?? 180)}
+          {matched && <AgreementPanel ag={matched.agreement} n={matched.n} thr={shadow.thresholds.goodPayoutThreshold} />}
+          {matched && matched.sweep.length > 1 && (
+            <div style={{ marginTop: "0.85rem", borderTop: `1px solid ${C.border}`, paddingTop: "0.6rem" }}>
+              <p style={{ ...lbl, margin: "0 0 0.5rem" }}>
+                Operating Point: Metriken über die „gut"-Schwelle · gestrichelte Linie = aktuelle Schwelle ({shadow.thresholds.goodPayoutThreshold} SBD)
               </p>
-            ) : (
-              <>
-                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.6rem" }}>
-                  <KpiCard label="Precision v4" value={v4.metrics.precision !== null ? v4.metrics.precision + "%" : "—"}
-                    color={v4.metrics.precision !== null && v4.metrics.precision >= 60 ? C.ok : C.warn}
-                    sub={delta(v4.metrics.precision, metrics.precision)} />
-                  <KpiCard label="Recall v4" value={v4.metrics.recall !== null ? v4.metrics.recall + "%" : "—"}
-                    color={v4.metrics.recall !== null && v4.metrics.recall >= 60 ? C.ok : C.warn}
-                    sub={delta(v4.metrics.recall, metrics.recall)} />
-                  <KpiCard label="F1 v4" value={v4.metrics.f1 !== null ? v4.metrics.f1 + "%" : "—"}
-                    color={v4.metrics.f1 !== null && v4.metrics.f1 >= 60 ? C.ok : C.warn}
-                    sub={delta(v4.metrics.f1, metrics.f1)} />
-                  <KpiCard label="v4 gescored" value={v4.scored} color={C.purple} sub="resolved Rows" />
-                </div>
-                <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginBottom: "0.6rem" }}>
-                  <span style={tagStyle(C.ok)}>TP={v4.confusionMatrix.tp}</span>
-                  <span style={tagStyle(C.err)}>FP={v4.confusionMatrix.fp}</span>
-                  <span style={tagStyle(C.warn)}>FN={v4.confusionMatrix.fn}</span>
-                  <span style={tagStyle(C.dim)}>TN={v4.confusionMatrix.tn}</span>
-                </div>
-                <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginBottom: "0.5rem" }}>
-                  {(["would_vote","skip_score","skip_hard"] as const).map(d => {
-                    const avg = v4.avgByDecision[d];
-                    if (!avg) return null;
-                    return (
-                      <div key={d} style={{ ...card, padding: "0.5rem 0.75rem", minWidth: "120px" }}>
-                        <p style={{ ...lbl, margin: "0 0 0.2rem" }}>v4: {d}</p>
-                        <span style={{ fontWeight: 700, color: d === "would_vote" ? C.ok : C.dim }}>
-                          {avg.avgPayout !== null ? avg.avgPayout.toFixed(3) + " SBD" : "—"}
-                        </span>
-                        <span style={{ color: C.dim, fontSize: "0.7rem", marginLeft: "0.4rem" }}>n={avg.n}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-                <p style={{ color: C.dim, fontSize: "0.74rem", margin: 0 }}>
-                  Autor-Prior: {v4.authorPrior.priorUsed} × verwendet · {v4.authorPrior.withHistory} × echte Historie
-                  {v4.authorPrior.avgPrior !== null ? ` · Ø Prior ${v4.authorPrior.avgPrior}` : ""}
-                </p>
-              </>
-            )}
-          </div>
-
-          {/* Avg payout by decision */}
-          <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
-            {(["would_vote","skip_score","skip_budget"] as const).map(d => {
-              const avg = avgByDecision[d];
-              if (!avg) return null;
-              const col = d === "would_vote" ? C.ok : C.dim;
-              return (
-                <div key={d} style={{ ...card, padding: "0.5rem 0.75rem", minWidth: "120px" }}>
-                  <p style={{ ...lbl, margin: "0 0 0.2rem" }}>{d}</p>
-                  <span style={{ fontWeight: 700, color: col }}>
-                    {avg.avgPayout !== null ? avg.avgPayout.toFixed(3) + " SBD" : "—"}
-                  </span>
-                  <span style={{ color: C.dim, fontSize: "0.7rem", marginLeft: "0.4rem" }}>n={avg.n}</span>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Best missed posts */}
-          {bestMissed.length > 0 && (
-            <>
-              <p style={{ ...lbl, margin: "0 0 0.4rem" }}>Beste verpasste Posts (False Negatives ≥ {thresholds.goodPayoutThreshold} SBD)</p>
-              <div style={{ display: "flex", flexDirection: "column", gap: "0.3rem" }}>
-                {bestMissed.map((p: ShadowMissedPost, i: number) => (
-                  <div key={i} style={{ display: "flex", gap: "0.6rem", alignItems: "center", fontSize: "0.77rem", padding: "0.3rem 0", borderBottom: `1px solid ${C.border}44`, flexWrap: "wrap" }}>
-                    <span style={{ color: C.warn, fontWeight: 700, minWidth: "55px" }}>{p.resolvedPayoutSbd.toFixed(3)} SBD</span>
-                    <span style={tagStyle(C.dim)}>{p.decision}</span>
-                    <span style={tagStyle(C.dim)}>{p.category ?? "—"}</span>
-                    {p.postScore !== null && <span style={{ color: C.dim, fontSize: "0.7rem" }}>score={p.postScore}</span>}
-                    <a href={p.steemitUrl} target="_blank" rel="noopener noreferrer"
-                      style={{ color: C.info, textDecoration: "none", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const }}>
-                      {p.title ?? `@${p.author}/${p.permlink}`}
-                    </a>
-                    <span style={{ color: C.dim, fontSize: "0.7rem", whiteSpace: "nowrap" as const }}>{fmtAge(p.runAt)}</span>
-                  </div>
-                ))}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
+                <SweepChart sweep={matched.sweep} metric="precision" currentThr={shadow.thresholds.goodPayoutThreshold} title="Precision (%)" />
+                <SweepChart sweep={matched.sweep} metric="recall"    currentThr={shadow.thresholds.goodPayoutThreshold} title="Recall (%)" />
               </div>
-            </>
+              <details style={{ marginTop: "0.5rem" }}>
+                <summary style={{ color: C.dim, fontSize: "0.75rem", cursor: "pointer" }}>Zahlen als Tabelle</summary>
+                <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "0.77rem", marginTop: "0.4rem" }}>
+                  <thead>
+                    <tr style={{ borderBottom: `1px solid ${C.border}` }}>
+                      {["Schwelle", "Basisrate", "v3 Prec", "v3 Rec", "v3 F1", "v4 Prec", "v4 Rec", "v4 F1"].map(h => (
+                        <th key={h} style={{ textAlign: "right", padding: "0.25rem 0.5rem", color: C.dim, fontWeight: 600, fontSize: "0.7rem" }}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {matched.sweep.map(s => (
+                      <tr key={s.threshold} style={{ borderBottom: `1px solid ${C.border}44`, background: s.threshold === shadow.thresholds.goodPayoutThreshold ? C.warn + "0e" : undefined }}>
+                        <td style={{ padding: "0.25rem 0.5rem", textAlign: "right", color: C.text, fontWeight: 600 }}>{s.threshold} SBD</td>
+                        <td style={{ padding: "0.25rem 0.5rem", textAlign: "right", color: C.dim }}>{fmtPctOrDash(s.baseRatePct)}</td>
+                        <td style={{ padding: "0.25rem 0.5rem", textAlign: "right", color: C.info }}>{fmtPctOrDash(s.v3.precision)}</td>
+                        <td style={{ padding: "0.25rem 0.5rem", textAlign: "right", color: C.info }}>{fmtPctOrDash(s.v3.recall)}</td>
+                        <td style={{ padding: "0.25rem 0.5rem", textAlign: "right", color: C.info }}>{fmtPctOrDash(s.v3.f1)}</td>
+                        <td style={{ padding: "0.25rem 0.5rem", textAlign: "right", color: C.purple }}>{fmtPctOrDash(s.v4.precision)}</td>
+                        <td style={{ padding: "0.25rem 0.5rem", textAlign: "right", color: C.purple }}>{fmtPctOrDash(s.v4.recall)}</td>
+                        <td style={{ padding: "0.25rem 0.5rem", textAlign: "right", color: C.purple }}>{fmtPctOrDash(s.v4.f1)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </details>
+            </div>
           )}
         </>
-      )}
+      ) : mode === "forecast" ? (
+        <>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(270px, 1fr))", gap: "0.75rem" }}>
+            <ArenaModelCard title="v3 · gesamte Historie" color={C.info} side={forecastV3} />
+            {forecastV4
+              ? <ArenaModelCard title="v4 · eigener Zeitraum" color={C.purple} side={forecastV4} />
+              : <div style={{ ...card, margin: 0, display: "flex", alignItems: "center" }}>
+                  <p style={{ color: C.dim, fontSize: "0.8rem", margin: 0 }}>{v4ReadinessHint(v4, shadow.timeline?.windowHours ?? 180)}</p>
+                </div>}
+          </div>
+          {v4 && v4.scored > 0 && (
+            <p style={{ color: C.dim, fontSize: "0.74rem", margin: "0.6rem 0 0" }}>
+              v4 Autor-Prior: {v4.authorPrior.priorUsed.toLocaleString("de-DE")} × verwendet · {v4.authorPrior.withHistory.toLocaleString("de-DE")} × echte Historie
+              {v4.authorPrior.avgPrior !== null ? ` · Ø Prior ${v4.authorPrior.avgPrior}` : ""}
+              {v4.pending > 0 ? ` · ${v4.pending.toLocaleString("de-DE")} v4-Rows warten auf Resolution` : ""}
+            </p>
+          )}
+        </>
+      ) : null}
     </div>
   );
 }
+
 
 // ── Author Trust Section (Section F) ─────────────────────────────────────────
 
@@ -1933,377 +2055,417 @@ function TdCell({ value }: { value: string | number | null }) {
   );
 }
 
-function ResearchLabSection({ session }: { session: AuthSession }) {
-  const [report, setReport]   = useState<LiveVoteReport | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError]     = useState<string | null>(null);
+// ── Timing-Analyse: EINE Tabelle mit Metrik-Tabs ─────────────────────────────
+// Ersetzt die fünf früher duplizierten Delay-Bucket-Tabellen (C/D/E/F/H) durch
+// einen Rahmen: gleiche Delay-Zeilen, die Tabs wechseln nur die Spalten.
+
+type TimingTab = "sp" | "post" | "dist" | "hit" | "v4miss" | "scatter";
+
+function TimingAnalysisSection({ report }: { report: LiveVoteReport }) {
+  const [tab, setTab] = useState<TimingTab>("sp");
   const [pctMetric, setPctMetric] = useState<"final" | "growth" | "sp">("final");
 
-  useEffect(() => {
-    setLoading(true);
-    fetchLiveVoteReport(session.token)
-      .then(r => { setReport(r); setLoading(false); })
-      .catch(e => { setError(e instanceof Error ? e.message : "Fehler beim Laden"); setLoading(false); });
-  }, [session.token]);
+  const thStyle: React.CSSProperties = { textAlign: "right", padding: "0.3rem 0.6rem", color: C.dim, fontWeight: 600, fontSize: "0.72rem" };
+  const thLeft:  React.CSSProperties = { textAlign: "left",  padding: "0.3rem 0.6rem", color: C.dim, fontWeight: 600, fontSize: "0.72rem" };
+  const td = (v: React.ReactNode, opts?: { color?: string; bold?: boolean; left?: boolean }) => (
+    <td style={{ padding: "0.3rem 0.6rem", textAlign: opts?.left ? "left" : "right", fontSize: "0.8rem", color: opts?.color ?? C.text, fontWeight: opts?.bold ? 600 : undefined }}>{v}</td>
+  );
 
-  if (loading) return <p style={{ color: C.dim, padding: "2rem", textAlign: "center" }}>Lade Research Lab…</p>;
-  if (error || !report) return <p style={{ color: C.err, padding: "1rem" }}>{error ?? "Keine Daten"}</p>;
-
-  const quality    = computeDataQuality(report);
-  const qualColor  = quality.score >= 70 ? C.ok : quality.score >= 40 ? C.warn : C.err;
   const totalDelay = report.byDelay.reduce((s, b) => s + b.votes, 0);
-  const mc         = report.modelComparison;
-  const winner     = mc ? modelWinner(mc) : null;
-
-  // Discovery Window: best delay bucket by Ø SP
   const bestDelay = report.byDelay
     .filter(b => b.avgCurationSp !== null)
     .sort((a, b) => (b.avgCurationSp ?? 0) - (a.avgCurationSp ?? 0))[0] ?? null;
-  const avgSpAll  = report.avgCurationSp;
+  const avgSpAll = report.avgCurationSp;
   const discoveryPct = bestDelay && avgSpAll && avgSpAll > 0
     ? Math.round(((bestDelay.avgCurationSp! - avgSpAll) / avgSpAll) * 100)
     : null;
 
-  const thStyle: React.CSSProperties = { textAlign: "right", padding: "0.3rem 0.6rem", color: C.dim, fontWeight: 600, fontSize: "0.72rem" };
-  const thLeft:  React.CSSProperties = { textAlign: "left",  padding: "0.3rem 0.6rem", color: C.dim, fontWeight: 600, fontSize: "0.72rem" };
+  const tabs: Array<{ id: TimingTab; label: string; desc: string }> = [
+    { id: "sp",      label: "Curation-SP",        desc: "Ø realisierter Curation-SP unseres Votes je Delay-Fenster." },
+    { id: "post",    label: "Post-Payout",         desc: "Beschreibt den Post, nicht unseren Vote: Werden gute Posts früh gefunden, oder ist unser Vote der Grund für den Erfolg?" },
+    { id: "dist",    label: "Verteilung P25–P95",  desc: "Ausreißer verzerren den Mittelwert — Meridian (Median) & Percentile zeigen die echte Verteilung." },
+    { id: "hit",     label: "Trefferquote",        desc: "Anteil der Posts über einer Payout-Schwelle. Discovery Score = 0,2·(>10) + 0,3·(>25) + 0,5·(>50)." },
+    { id: "v4miss",  label: "v4 Missed",           desc: "Von v4 geskippte Posts, die dennoch ausgezahlt haben — Timing-Problem oder Einzelfälle?" },
+    { id: "scatter", label: "Scatter",             desc: "Cluster statt Bucket-Durchschnitte: X = Delay (log) · Y = Post-Payout (log) · Farbe = Curation-SP." },
+  ];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-
-      {/* A: Datenstand + Datenqualität */}
-      <div style={card}>
-        <p style={{ ...lbl, margin: "0 0 0.75rem" }}>A — Datenstand & Datenqualität</p>
-        <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
-          <KpiCard label="Realisiert"   value={report.realized}          color={C.ok}     />
-          <KpiCard label="Pending"      value={report.pending}           color={C.warn}   />
-          <KpiCard label="Gesamt Live"  value={report.totalLive}         color={C.info}   />
-          <KpiCard label="Autoren"      value={report.distinctAuthors}   color={C.purple} />
-          <KpiCard label="Communities"  value={report.distinctCommunities} color={C.purple} />
-          {report.avgCurationSp !== null && (
-            <KpiCard label="Ø SP" value={report.avgCurationSp.toFixed(4)} color={C.ok} />
-          )}
-        </div>
-
-        {/* Quality score bar */}
-        <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.4rem" }}>
-          <span style={{ ...lbl, margin: 0 }}>Datenqualität</span>
-          <div style={{ flex: 1, height: "6px", background: C.border, borderRadius: "3px" }}>
-            <div style={{ width: `${quality.score}%`, height: "100%", background: qualColor, borderRadius: "3px", transition: "width 0.4s" }} />
-          </div>
-          <span style={{ fontWeight: 700, fontSize: "0.85rem", color: qualColor, minWidth: "2.5rem", textAlign: "right" }}>
-            {quality.score} %
-          </span>
-        </div>
-        <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginBottom: "0.5rem" }}>
-          {quality.factors.map(f => (
-            <span key={f.label} style={{ ...tagStyle(f.pts > 0 ? C.ok : C.dim), fontSize: "0.7rem" }}>
-              {f.label} · {f.pts}/{f.max}
-            </span>
-          ))}
-        </div>
-        <p style={{ fontSize: "0.73rem", color: C.dim, margin: 0 }}>
-          Die Modellentscheidung wird erst belastbar, wenn genügend realisierte Votes vorliegen.
-        </p>
-      </div>
-
-      {/* B: Weight vs. Rshares Modellvergleich */}
-      <div style={card}>
-        <p style={{ ...lbl, margin: "0 0 0.75rem" }}>B — Weight vs. Rshares Modellvergleich</p>
-        {!mc ? (
-          <p style={{ color: C.dim, fontSize: "0.82rem" }}>Noch keine Vergleichsdaten (beide Schätzwerte + realisierter SP nötig).</p>
-        ) : (
-          <>
-            {/* Winner banner */}
-            {winner && mc.n >= 50 ? (
-              <div style={{ background: C.ok + "18", border: `1px solid ${C.ok}44`, borderRadius: "6px", padding: "0.4rem 0.75rem", marginBottom: "0.6rem", display: "flex", alignItems: "center", gap: "0.6rem" }}>
-                <span style={{ color: C.ok, fontWeight: 700, fontSize: "0.82rem" }}>
-                  {winner === "Unentschieden" ? "⚖ Unentschieden" : `✓ Aktueller Sieger: ${winner}`}
-                </span>
-                <span style={{ color: C.dim, fontSize: "0.72rem" }}>· Mehrheit der Kennzahlen gewinnt · n={mc.n}</span>
-              </div>
-            ) : mc.n < 50 ? (
-              <div style={{ background: C.warn + "18", border: `1px solid ${C.warn}44`, borderRadius: "6px", padding: "0.4rem 0.75rem", marginBottom: "0.6rem" }}>
-                <span style={{ color: C.warn, fontSize: "0.78rem" }}>Noch keine belastbare Entscheidung — n={mc.n}, mind. 50 benötigt</span>
-              </div>
-            ) : null}
-            <p style={{ fontSize: "0.73rem", color: C.dim, marginBottom: "0.5rem" }}>n = {mc.n} Votes mit Schätzung + realisiertem SP · Niedrigerer Wert = besseres Modell</p>
-            <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "0.8rem" }}>
-              <thead>
-                <tr style={{ borderBottom: `1px solid ${C.border}` }}>
-                  <th style={thLeft}>Modell</th>
-                  <th style={thStyle}>MAE</th>
-                  <th style={thStyle}>RMSE</th>
-                  <th style={thStyle}>MAPE</th>
-                </tr>
-              </thead>
-              <tbody>
-                {([["Weight", mc.weight], ["Rshares", mc.rshares]] as const).map(([name, m]) => {
-                  const isWinner = winner === name;
-                  return (
-                    <tr key={name} style={{ borderBottom: `1px solid ${C.border}44`, background: isWinner ? C.ok + "0e" : undefined }}>
-                      <td style={{ padding: "0.3rem 0.6rem", fontWeight: 600, color: isWinner ? C.ok : C.text }}>
-                        {isWinner ? "✓ " : ""}{name}
-                      </td>
-                      <TdCell value={m.mae.toFixed(4)} />
-                      <TdCell value={m.rmse.toFixed(4)} />
-                      <TdCell value={m.mape !== null ? (m.mape * 100).toFixed(1) + "%" : null} />
-                    </tr>
-                  );
-                })}
-                <tr>
-                  <td style={{ padding: "0.3rem 0.6rem", color: C.dim, fontSize: "0.75rem" }}>Δ Weight−Rshares</td>
-                  <TdCell value={(mc.weight.mae  - mc.rshares.mae ).toFixed(4)} />
-                  <TdCell value={(mc.weight.rmse - mc.rshares.rmse).toFixed(4)} />
-                  <TdCell value={mc.weight.mape !== null && mc.rshares.mape !== null
-                    ? ((mc.weight.mape - mc.rshares.mape) * 100).toFixed(1) + "%" : null} />
-                </tr>
-              </tbody>
-            </table>
-          </>
-        )}
-      </div>
-
-      {/* C: Vote-Delay Bucket Analyse */}
-      <div style={card}>
-        <p style={{ ...lbl, margin: "0 0 0.75rem" }}>C — Vote-Delay: Ø Curation-SP unseres Votes</p>
-
-        {/* Discovery Window highlight */}
+    <div style={card}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.5rem" }}>
+        <p style={{ ...lbl, margin: 0, fontSize: "0.78rem" }}>⏱ Timing-Analyse — reale Votes nach Delay</p>
         {bestDelay && (
-          <div style={{ background: C.info + "18", border: `1px solid ${C.info}44`, borderRadius: "6px", padding: "0.5rem 0.75rem", marginBottom: "0.75rem" }}>
-            <span style={{ color: C.info, fontWeight: 700, fontSize: "0.82rem" }}>Bestes Discovery-Fenster: {bestDelay.label}</span>
-            <span style={{ color: C.dim, fontSize: "0.77rem", marginLeft: "0.6rem" }}>
-              Ø {bestDelay.avgCurationSp!.toFixed(4)} SP
-              {discoveryPct !== null && discoveryPct > 0 && (
-                <span style={{ color: C.ok, fontWeight: 600, marginLeft: "0.4rem" }}>+{discoveryPct}% ggü. Gesamt-Ø</span>
-              )}
-            </span>
-          </div>
+          <span style={{ color: C.info, fontSize: "0.75rem", fontWeight: 600 }}>
+            ★ Bestes Discovery-Fenster: {bestDelay.label} · Ø {bestDelay.avgCurationSp!.toFixed(4)} SP
+            {discoveryPct !== null && discoveryPct > 0 && <span style={{ color: C.ok }}> (+{discoveryPct}% ggü. Gesamt-Ø)</span>}
+          </span>
         )}
+      </div>
 
-        {report.byDelay.length === 0 ? (
-          <p style={{ color: C.dim, fontSize: "0.82rem" }}>Noch keine realisierten Votes mit Delay-Daten.</p>
-        ) : (
+      <div style={{ display: "flex", gap: "0.3rem", flexWrap: "wrap", borderBottom: `1px solid ${C.border}`, marginBottom: "0.5rem" }}>
+        {tabs.map(t => (
+          <button key={t.id} type="button" onClick={() => setTab(t.id)} style={{
+            background: "none", border: "none", cursor: "pointer",
+            padding: "0.35rem 0.7rem", fontSize: "0.77rem", fontWeight: tab === t.id ? 700 : 400,
+            color: tab === t.id ? C.info : C.dim,
+            borderBottom: tab === t.id ? `2px solid ${C.info}` : "2px solid transparent",
+            marginBottom: "-1px",
+          }}>{t.label}</button>
+        ))}
+      </div>
+      <p style={{ fontSize: "0.73rem", color: C.dim, margin: "0 0 0.6rem" }}>{tabs.find(t => t.id === tab)?.desc}</p>
+
+      {tab === "sp" && (
+        report.byDelay.length === 0 ? <p style={{ color: C.dim, fontSize: "0.82rem" }}>Noch keine realisierten Votes mit Delay-Daten.</p> : (
           <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "0.8rem" }}>
-            <thead>
-              <tr style={{ borderBottom: `1px solid ${C.border}` }}>
-                <th style={thLeft}>Delay</th>
-                <th style={thStyle}>Votes</th>
-                <th style={thStyle}>Anteil</th>
-                <th style={thStyle}>Ø SP</th>
-              </tr>
-            </thead>
+            <thead><tr style={{ borderBottom: `1px solid ${C.border}` }}>
+              <th style={thLeft}>Delay</th><th style={thStyle}>Votes</th><th style={thStyle}>Anteil</th><th style={thStyle}>Ø SP</th>
+            </tr></thead>
             <tbody>
               {report.byDelay.map(b => {
                 const isBest = b.label === bestDelay?.label;
                 return (
                   <tr key={b.label} style={{ borderBottom: `1px solid ${C.border}44`, background: isBest ? C.info + "0e" : undefined }}>
-                    <td style={{ padding: "0.3rem 0.6rem", color: isBest ? C.info : C.text, fontWeight: isBest ? 600 : undefined }}>
-                      {isBest ? "★ " : ""}{b.label}
-                    </td>
-                    <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.text }}>{b.votes}</td>
-                    <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.dim }}>
-                      {totalDelay > 0 ? Math.round(b.votes / totalDelay * 100) + "%" : "–"}
-                    </td>
-                    <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: b.avgCurationSp !== null ? C.ok : C.dim }}>
-                      {b.avgCurationSp !== null ? b.avgCurationSp.toFixed(4) : "–"}
-                    </td>
+                    {td(<>{isBest ? "★ " : ""}{b.label}</>, { left: true, color: isBest ? C.info : C.text, bold: isBest })}
+                    {td(b.votes)}
+                    {td(totalDelay > 0 ? Math.round(b.votes / totalDelay * 100) + "%" : "–", { color: C.dim })}
+                    {td(b.avgCurationSp !== null ? b.avgCurationSp.toFixed(4) : "–", { color: b.avgCurationSp !== null ? C.ok : C.dim })}
                   </tr>
                 );
               })}
             </tbody>
           </table>
-        )}
-      </div>
+        )
+      )}
 
-      {/* D: Delay vs. Post-Gesamtperformance */}
-      <div style={card}>
-        <p style={{ ...lbl, margin: "0 0 0.4rem" }}>D — Delay vs. Post-Gesamtperformance</p>
-        <p style={{ fontSize: "0.73rem", color: C.dim, margin: "0 0 0.75rem" }}>
-          Fragestellung: Werden gute Posts früh gefunden, oder ist unser Vote selbst der Grund für den Erfolg?
-          Ø/Median <em>post_final_payout_sbd</em> beschreibt den Post, nicht unseren Vote.
-        </p>
-        {report.byDelayVsPost.length === 0 ? (
-          <p style={{ color: C.dim, fontSize: "0.82rem" }}>Noch keine Daten (post_final_payout_sbd + delay + realisierter SP benötigt).</p>
-        ) : (
+      {tab === "post" && (
+        report.byDelayVsPost.length === 0 ? <p style={{ color: C.dim, fontSize: "0.82rem" }}>Noch keine Daten (post_final_payout_sbd + delay + realisierter SP benötigt).</p> : (
           <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "0.8rem" }}>
-            <thead>
-              <tr style={{ borderBottom: `1px solid ${C.border}` }}>
-                <th style={thLeft}>Delay</th>
-                <th style={thStyle}>Votes</th>
-                <th style={thStyle}>Ø Post-Payout (SBD)</th>
-                <th style={thStyle}>Median Post-Payout</th>
-              </tr>
-            </thead>
+            <thead><tr style={{ borderBottom: `1px solid ${C.border}` }}>
+              <th style={thLeft}>Delay</th><th style={thStyle}>Votes</th><th style={thStyle}>Ø Post-Payout (SBD)</th><th style={thStyle}>Meridian (Median)</th>
+            </tr></thead>
             <tbody>
               {report.byDelayVsPost.map((b: DelayVsPostBucket) => {
                 const maxAvg = Math.max(...report.byDelayVsPost.map(x => x.avgFinalPayoutSbd ?? 0));
                 const isBest = b.avgFinalPayoutSbd !== null && b.avgFinalPayoutSbd === maxAvg && maxAvg > 0;
                 return (
                   <tr key={b.label} style={{ borderBottom: `1px solid ${C.border}44`, background: isBest ? C.ok + "0e" : undefined }}>
-                    <td style={{ padding: "0.3rem 0.6rem", color: isBest ? C.ok : C.text, fontWeight: isBest ? 600 : undefined }}>
-                      {isBest ? "★ " : ""}{b.label}
-                    </td>
-                    <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.text }}>{b.votes}</td>
-                    <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: b.avgFinalPayoutSbd !== null ? C.text : C.dim }}>
-                      {b.avgFinalPayoutSbd !== null ? b.avgFinalPayoutSbd.toFixed(3) : "–"}
-                    </td>
-                    <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: b.medianFinalPayoutSbd !== null ? C.dim : C.dim }}>
-                      {b.medianFinalPayoutSbd !== null ? b.medianFinalPayoutSbd.toFixed(3) : "–"}
-                    </td>
+                    {td(<>{isBest ? "★ " : ""}{b.label}</>, { left: true, color: isBest ? C.ok : C.text, bold: isBest })}
+                    {td(b.votes)}
+                    {td(b.avgFinalPayoutSbd !== null ? b.avgFinalPayoutSbd.toFixed(3) : "–", { color: b.avgFinalPayoutSbd !== null ? C.text : C.dim })}
+                    {td(b.medianFinalPayoutSbd !== null ? b.medianFinalPayoutSbd.toFixed(3) : "–", { color: C.purple, bold: true })}
                   </tr>
                 );
               })}
             </tbody>
           </table>
-        )}
-        <p style={{ fontSize: "0.73rem", color: C.dim, marginTop: "0.5rem", marginBottom: 0 }}>
-          ★ = Delay-Bucket mit dem höchsten Ø Post-Payout. Interpretation: Je früher der Vote, desto höher der finale Post-Payout? → Datenbasis prüfen.
-        </p>
-      </div>
+        )
+      )}
 
-      {/* E: Percentile-Verteilung je Delay-Bucket */}
-      <div style={card}>
-        <p style={{ ...lbl, margin: "0 0 0.4rem" }}>E — Verteilung statt Durchschnitt (P25–P95)</p>
-        <p style={{ fontSize: "0.73rem", color: C.dim, margin: "0 0 0.6rem" }}>
-          Einzelne Ausreißer verzerren den Mittelwert massiv. Median &amp; Percentile zeigen die echte Verteilung pro Delay-Fenster.
-        </p>
-        <div style={{ display: "flex", gap: "0.4rem", marginBottom: "0.6rem", flexWrap: "wrap" }}>
-          {([["final", "Post-Payout (SBD)"], ["growth", "Growth Factor"], ["sp", "Curation-SP"]] as const).map(([k, label]) => (
-            <button key={k} type="button" onClick={() => setPctMetric(k)}
-              style={btnStyle(pctMetric === k ? C.info : C.border)}>{label}</button>
-          ))}
-        </div>
-        {report.byDelayPercentiles.length === 0 ? (
-          <p style={{ color: C.dim, fontSize: "0.82rem" }}>Noch keine Verteilungsdaten.</p>
-        ) : (
-          <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "0.8rem" }}>
-            <thead>
-              <tr style={{ borderBottom: `1px solid ${C.border}` }}>
-                <th style={thLeft}>Delay</th><th style={thStyle}>n</th>
-                <th style={thStyle}>P25</th><th style={thStyle}>Median</th>
-                <th style={thStyle}>P75</th><th style={thStyle}>P90</th><th style={thStyle}>P95</th>
-              </tr>
-            </thead>
-            <tbody>
-              {report.byDelayPercentiles.map(b => {
-                const p = pctMetric === "final" ? b.finalPayoutSbd : pctMetric === "growth" ? b.growthFactor : b.curationSp;
-                const dp = pctMetric === "sp" ? 4 : pctMetric === "growth" ? 2 : 2;
-                const fmt = (v: number | null) => v !== null ? v.toFixed(dp) : "–";
-                return (
-                  <tr key={b.label} style={{ borderBottom: `1px solid ${C.border}44` }}>
-                    <td style={{ padding: "0.3rem 0.6rem", color: C.text }}>{b.label}</td>
-                    <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.dim }}>{b.votes}</td>
-                    <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.dim }}>{fmt(p.p25)}</td>
-                    <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.text, fontWeight: 600 }}>{fmt(p.p50)}</td>
-                    <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.dim }}>{fmt(p.p75)}</td>
-                    <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.dim }}>{fmt(p.p90)}</td>
-                    <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.dim }}>{fmt(p.p95)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      {/* F: Trefferwahrscheinlichkeit + Discovery Score */}
-      <div style={card}>
-        <p style={{ ...lbl, margin: "0 0 0.4rem" }}>F — Delay vs. Trefferwahrscheinlichkeit</p>
-        <p style={{ fontSize: "0.73rem", color: C.dim, margin: "0 0 0.75rem" }}>
-          Wahrscheinlichkeiten statt Mittelwerte: Anteil der Posts, die einen bestimmten Payout überschreiten.
-          Discovery Score = 0,2·(&gt;10) + 0,3·(&gt;25) + 0,5·(&gt;50) — „wann finden wir hochwertige Posts?“
-        </p>
-        {(() => {
-          const rows = report.byDelayHitRate;
-          if (rows.length === 0) return <p style={{ color: C.dim, fontSize: "0.82rem" }}>Noch keine Daten.</p>;
-          const bestScore = Math.max(...rows.map(r => r.discoveryScore));
-          return (
+      {tab === "dist" && (
+        <>
+          <div style={{ display: "flex", gap: "0.4rem", marginBottom: "0.6rem", flexWrap: "wrap" }}>
+            {([["final", "Post-Payout (SBD)"], ["growth", "Growth Factor"], ["sp", "Curation-SP"]] as const).map(([k, label]) => (
+              <button key={k} type="button" onClick={() => setPctMetric(k)} style={btnStyle(pctMetric === k ? C.info : C.border)}>{label}</button>
+            ))}
+          </div>
+          {report.byDelayPercentiles.length === 0 ? <p style={{ color: C.dim, fontSize: "0.82rem" }}>Noch keine Verteilungsdaten.</p> : (
             <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "0.8rem" }}>
-              <thead>
-                <tr style={{ borderBottom: `1px solid ${C.border}` }}>
-                  <th style={thLeft}>Delay</th><th style={thStyle}>n</th>
-                  <th style={thStyle}>&gt;5</th><th style={thStyle}>&gt;10</th><th style={thStyle}>&gt;25</th>
-                  <th style={thStyle}>&gt;50</th><th style={thStyle}>&gt;100</th>
-                  <th style={thStyle}>Discovery Score</th>
-                </tr>
-              </thead>
+              <thead><tr style={{ borderBottom: `1px solid ${C.border}` }}>
+                <th style={thLeft}>Delay</th><th style={thStyle}>n</th>
+                <th style={thStyle}>P25</th><th style={thStyle}>Meridian</th>
+                <th style={thStyle}>P75</th><th style={thStyle}>P90</th><th style={thStyle}>P95</th>
+              </tr></thead>
               <tbody>
-                {rows.map(b => {
-                  const isBest = b.discoveryScore === bestScore && bestScore > 0;
-                  const pc = (v: number) => <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.dim }}>{v.toFixed(0)}%</td>;
+                {report.byDelayPercentiles.map(b => {
+                  const p = pctMetric === "final" ? b.finalPayoutSbd : pctMetric === "growth" ? b.growthFactor : b.curationSp;
+                  const dp = pctMetric === "sp" ? 4 : 2;
+                  const fmt = (v: number | null) => v !== null ? v.toFixed(dp) : "–";
                   return (
-                    <tr key={b.label} style={{ borderBottom: `1px solid ${C.border}44`, background: isBest ? C.purple + "0e" : undefined }}>
-                      <td style={{ padding: "0.3rem 0.6rem", color: isBest ? C.purple : C.text, fontWeight: isBest ? 600 : undefined }}>
-                        {isBest ? "★ " : ""}{b.label}
-                      </td>
-                      <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.dim }}>{b.votes}</td>
-                      {pc(b.pctGt5)}{pc(b.pctGt10)}{pc(b.pctGt25)}{pc(b.pctGt50)}{pc(b.pctGt100)}
-                      <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: isBest ? C.purple : C.text, fontWeight: 600 }}>
-                        {b.discoveryScore.toFixed(1)}
-                      </td>
+                    <tr key={b.label} style={{ borderBottom: `1px solid ${C.border}44` }}>
+                      {td(b.label, { left: true })}
+                      {td(b.votes, { color: C.dim })}
+                      {td(fmt(p.p25), { color: C.dim })}
+                      {td(fmt(p.p50), { color: C.purple, bold: true })}
+                      {td(fmt(p.p75), { color: C.dim })}
+                      {td(fmt(p.p90), { color: C.dim })}
+                      {td(fmt(p.p95), { color: C.dim })}
                     </tr>
                   );
                 })}
               </tbody>
             </table>
-          );
-        })()}
-        <p style={{ fontSize: "0.73rem", color: C.dim, marginTop: "0.5rem", marginBottom: 0 }}>
-          ★ = bestes Discovery-Fenster (höchster Score). Vergleiche mit Block C (bester Curation-SP) — sind es dieselben Fenster?
-        </p>
-      </div>
+          )}
+        </>
+      )}
 
-      {/* G: Scatter — Discovery vs. Curation */}
-      <div style={card}>
-        <p style={{ ...lbl, margin: "0 0 0.4rem" }}>G — Scatter: Delay × Post-Payout × Curation-SP</p>
-        <p style={{ fontSize: "0.73rem", color: C.dim, margin: "0 0 0.75rem" }}>
-          Cluster erkennen statt Bucket-Durchschnitte. X = Vote-Delay (log) · Y = Post-Payout SBD (log) · Farbe = realisierter Curation-SP.
-        </p>
-        <DiscoveryScatter points={report.scatter} />
-      </div>
-
-      {/* H: v4 False Negatives nach Delay */}
-      <div style={card}>
-        <p style={{ ...lbl, margin: "0 0 0.4rem" }}>H — v4 False Negatives: verpasste Chancen nach Delay</p>
-        <p style={{ fontSize: "0.73rem", color: C.dim, margin: "0 0 0.6rem" }}>
-          Posts, die v4 geskippt hat und die dennoch ausgezahlt haben. Frage: echtes Timing-Problem oder nur wenige hochwertige Ausreißer?
-        </p>
-        <p style={{ fontSize: "0.75rem", color: report.v4FalseNegatives.resolved === 0 ? C.dim : C.warn, margin: "0 0 0.6rem" }}>
-          {report.v4FalseNegatives.note}
-        </p>
-        {report.v4FalseNegatives.byDelay.length > 0 && (
+      {tab === "hit" && (() => {
+        const rows = report.byDelayHitRate;
+        if (rows.length === 0) return <p style={{ color: C.dim, fontSize: "0.82rem" }}>Noch keine Daten.</p>;
+        const bestScore = Math.max(...rows.map(r => r.discoveryScore));
+        return (
           <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "0.8rem" }}>
-            <thead>
-              <tr style={{ borderBottom: `1px solid ${C.border}` }}>
-                <th style={thLeft}>Delay</th><th style={thStyle}>Skips</th>
-                <th style={thStyle}>&gt;{report.v4FalseNegatives.threshold} SBD</th>
-                <th style={thStyle}>Ø Payout</th><th style={thStyle}>Median</th><th style={thStyle}>Max</th>
-                <th style={thStyle}>Autor-Hist.</th><th style={thStyle}>Prior</th>
-              </tr>
-            </thead>
+            <thead><tr style={{ borderBottom: `1px solid ${C.border}` }}>
+              <th style={thLeft}>Delay</th><th style={thStyle}>n</th>
+              <th style={thStyle}>&gt;5</th><th style={thStyle}>&gt;10</th><th style={thStyle}>&gt;25</th>
+              <th style={thStyle}>&gt;50</th><th style={thStyle}>&gt;100</th><th style={thStyle}>Discovery Score</th>
+            </tr></thead>
             <tbody>
-              {report.v4FalseNegatives.byDelay.map(b => (
-                <tr key={b.label} style={{ borderBottom: `1px solid ${C.border}44` }}>
-                  <td style={{ padding: "0.3rem 0.6rem", color: C.text }}>{b.label}</td>
-                  <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.text }}>{b.count}</td>
-                  <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: b.highValueCount > 0 ? C.warn : C.dim }}>{b.highValueCount}</td>
-                  <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.dim }}>{b.avgFinalPayoutSbd?.toFixed(2) ?? "–"}</td>
-                  <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.text }}>{b.medianFinalPayoutSbd?.toFixed(2) ?? "–"}</td>
-                  <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.dim }}>{b.maxFinalPayoutSbd?.toFixed(2) ?? "–"}</td>
-                  <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.dim }}>{b.withAuthorHistory}</td>
-                  <td style={{ padding: "0.3rem 0.6rem", textAlign: "right", color: C.dim }}>{b.withAuthorPrior}</td>
-                </tr>
-              ))}
+              {rows.map(b => {
+                const isBest = b.discoveryScore === bestScore && bestScore > 0;
+                return (
+                  <tr key={b.label} style={{ borderBottom: `1px solid ${C.border}44`, background: isBest ? C.purple + "0e" : undefined }}>
+                    {td(<>{isBest ? "★ " : ""}{b.label}</>, { left: true, color: isBest ? C.purple : C.text, bold: isBest })}
+                    {td(b.votes, { color: C.dim })}
+                    {td(b.pctGt5.toFixed(0) + "%", { color: C.dim })}
+                    {td(b.pctGt10.toFixed(0) + "%", { color: C.dim })}
+                    {td(b.pctGt25.toFixed(0) + "%", { color: C.dim })}
+                    {td(b.pctGt50.toFixed(0) + "%", { color: C.dim })}
+                    {td(b.pctGt100.toFixed(0) + "%", { color: C.dim })}
+                    {td(b.discoveryScore.toFixed(1), { color: isBest ? C.purple : C.text, bold: true })}
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
+        );
+      })()}
+
+      {tab === "v4miss" && (
+        <>
+          <p style={{ fontSize: "0.75rem", color: report.v4FalseNegatives.resolved === 0 ? C.dim : C.warn, margin: "0 0 0.6rem" }}>
+            {report.v4FalseNegatives.note}
+          </p>
+          {report.v4FalseNegatives.byDelay.length > 0 && (
+            <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "0.8rem" }}>
+              <thead><tr style={{ borderBottom: `1px solid ${C.border}` }}>
+                <th style={thLeft}>Delay</th><th style={thStyle}>Skips</th>
+                <th style={thStyle}>&gt;{report.v4FalseNegatives.threshold} SBD</th>
+                <th style={thStyle}>Ø Payout</th><th style={thStyle}>Meridian</th><th style={thStyle}>Max</th>
+                <th style={thStyle}>Autor-Hist.</th><th style={thStyle}>Prior</th>
+              </tr></thead>
+              <tbody>
+                {report.v4FalseNegatives.byDelay.map(b => (
+                  <tr key={b.label} style={{ borderBottom: `1px solid ${C.border}44` }}>
+                    {td(b.label, { left: true })}
+                    {td(b.count)}
+                    {td(b.highValueCount, { color: b.highValueCount > 0 ? C.warn : C.dim })}
+                    {td(b.avgFinalPayoutSbd?.toFixed(2) ?? "–", { color: C.dim })}
+                    {td(b.medianFinalPayoutSbd?.toFixed(2) ?? "–", { color: C.purple, bold: true })}
+                    {td(b.maxFinalPayoutSbd?.toFixed(2) ?? "–", { color: C.dim })}
+                    {td(b.withAuthorHistory, { color: C.dim })}
+                    {td(b.withAuthorPrior, { color: C.dim })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+
+      {tab === "scatter" && <DiscoveryScatter points={report.scatter} />}
+    </div>
+  );
+}
+
+// ── Datenbasis & Pipeline ─────────────────────────────────────────────────────
+
+function DataQualityPanel({ report }: { report: LiveVoteReport }) {
+  const quality   = computeDataQuality(report);
+  const qualColor = quality.score >= 70 ? C.ok : quality.score >= 40 ? C.warn : C.err;
+  return (
+    <div style={{ ...card, margin: 0 }}>
+      <p style={{ ...lbl, margin: "0 0 0.6rem" }}>Datenqualität — reale Votes</p>
+      <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.5rem" }}>
+        <div style={{ flex: 1, height: "6px", background: C.border, borderRadius: "3px" }}>
+          <div style={{ width: `${quality.score}%`, height: "100%", background: qualColor, borderRadius: "3px", transition: "width 0.4s" }} />
+        </div>
+        <span style={{ fontWeight: 700, fontSize: "0.85rem", color: qualColor, minWidth: "2.5rem", textAlign: "right" }}>{quality.score} %</span>
+      </div>
+      <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginBottom: "0.5rem" }}>
+        {quality.factors.map(f => (
+          <span key={f.label} style={{ ...tagStyle(f.pts > 0 ? C.ok : C.dim), fontSize: "0.7rem" }}>{f.label} · {f.pts}/{f.max}</span>
+        ))}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem" }}>
+        <MetricCell label="Realisiert"  value={report.realized.toLocaleString("de-DE")} color={C.ok} />
+        <MetricCell label="Pending"     value={report.pending.toLocaleString("de-DE")}  color={C.warn} />
+        <MetricCell label="Autoren"     value={report.distinctAuthors.toLocaleString("de-DE")} color={C.purple} />
+        <MetricCell label="Communities" value={report.distinctCommunities.toLocaleString("de-DE")} color={C.purple} />
+      </div>
+    </div>
+  );
+}
+
+function ModelBenchmarkPanel({ report }: { report: LiveVoteReport }) {
+  const mc = report.modelComparison;
+  const winner = mc ? modelWinner(mc) : null;
+  const thStyle: React.CSSProperties = { textAlign: "right", padding: "0.3rem 0.6rem", color: C.dim, fontWeight: 600, fontSize: "0.72rem" };
+  const thLeft:  React.CSSProperties = { textAlign: "left",  padding: "0.3rem 0.6rem", color: C.dim, fontWeight: 600, fontSize: "0.72rem" };
+  return (
+    <div style={{ ...card, margin: 0 }}>
+      <p style={{ ...lbl, margin: "0 0 0.6rem" }}>Weight vs. Rshares — Schätzmodell</p>
+      {!mc ? (
+        <p style={{ color: C.dim, fontSize: "0.82rem" }}>Noch keine Vergleichsdaten (beide Schätzwerte + realisierter SP nötig).</p>
+      ) : (
+        <>
+          {winner && mc.n >= 50 ? (
+            <div style={{ background: C.ok + "18", border: `1px solid ${C.ok}44`, borderRadius: "6px", padding: "0.35rem 0.6rem", marginBottom: "0.5rem" }}>
+              <span style={{ color: C.ok, fontWeight: 700, fontSize: "0.78rem" }}>
+                {winner === "Unentschieden" ? "⚖ Unentschieden" : `✓ Aktueller Sieger: ${winner}`}
+              </span>
+              <span style={{ color: C.dim, fontSize: "0.7rem", marginLeft: "0.5rem" }}>n={mc.n}</span>
+            </div>
+          ) : mc.n < 50 ? (
+            <div style={{ background: C.warn + "18", border: `1px solid ${C.warn}44`, borderRadius: "6px", padding: "0.35rem 0.6rem", marginBottom: "0.5rem" }}>
+              <span style={{ color: C.warn, fontSize: "0.75rem" }}>Nicht belastbar — n={mc.n}, mind. 50 nötig</span>
+            </div>
+          ) : null}
+          <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "0.8rem" }}>
+            <thead><tr style={{ borderBottom: `1px solid ${C.border}` }}>
+              <th style={thLeft}>Modell</th><th style={thStyle}>MAE</th><th style={thStyle}>RMSE</th><th style={thStyle}>MAPE</th>
+            </tr></thead>
+            <tbody>
+              {([["Weight", mc.weight], ["Rshares", mc.rshares]] as const).map(([name, m]) => {
+                const isWinner = winner === name;
+                return (
+                  <tr key={name} style={{ borderBottom: `1px solid ${C.border}44`, background: isWinner ? C.ok + "0e" : undefined }}>
+                    <td style={{ padding: "0.3rem 0.6rem", fontWeight: 600, color: isWinner ? C.ok : C.text }}>{isWinner ? "✓ " : ""}{name}</td>
+                    <TdCell value={m.mae.toFixed(4)} />
+                    <TdCell value={m.rmse.toFixed(4)} />
+                    <TdCell value={m.mape !== null ? (m.mape * 100).toFixed(1) + "%" : null} />
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <p style={{ fontSize: "0.7rem", color: C.dim, margin: "0.4rem 0 0" }}>Niedrigerer Wert = besseres Modell.</p>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ── Verpasste Chancen (beste False Negatives) ────────────────────────────────
+
+function BestMissedPanel({ shadow }: { shadow: ShadowOutcomes }) {
+  if (shadow.bestMissed.length === 0) return null;
+  return (
+    <div style={card}>
+      <p style={{ ...lbl, margin: "0 0 0.4rem" }}>
+        Beste verpasste Posts — v3 skip, aber ≥ {shadow.thresholds.goodPayoutThreshold} SBD Payout
+      </p>
+      <div style={{ display: "flex", flexDirection: "column", gap: "0.3rem" }}>
+        {shadow.bestMissed.map((p: ShadowMissedPost, i: number) => (
+          <div key={i} style={{ display: "flex", gap: "0.6rem", alignItems: "center", fontSize: "0.77rem", padding: "0.3rem 0", borderBottom: `1px solid ${C.border}44`, flexWrap: "wrap" }}>
+            <span style={{ color: C.warn, fontWeight: 700, minWidth: "55px" }}>{p.resolvedPayoutSbd.toFixed(3)} SBD</span>
+            <span style={tagStyle(C.dim)}>{p.decision}</span>
+            <span style={tagStyle(C.dim)}>{p.category ?? "—"}</span>
+            {p.postScore !== null && <span style={{ color: C.dim, fontSize: "0.7rem" }}>score={p.postScore}</span>}
+            <a href={p.steemitUrl} target="_blank" rel="noopener noreferrer"
+              style={{ color: C.info, textDecoration: "none", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" as const }}>
+              {p.title ?? `@${p.author}/${p.permlink}`}
+            </a>
+            <span style={{ color: C.dim, fontSize: "0.7rem", whiteSpace: "nowrap" as const }}>{fmtAge(p.runAt)}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ── Research Lab — Hauptsektion ───────────────────────────────────────────────
+// Aufbau: Hero-KPIs → Modell-Arena (Direkter Vergleich / Prognose) →
+// Timing-Analyse (eine Tabelle, Tabs) → Datenbasis & Pipeline → Autoren & Verpasstes.
+
+function ResearchLabSection({ session }: { session: AuthSession }) {
+  const [report, setReport]       = useState<LiveVoteReport | null>(null);
+  const [shadow, setShadow]       = useState<ShadowOutcomes | null>(null);
+  const [loading, setLoading]     = useState(true);
+  const [error, setError]         = useState<string | null>(null);
+  const [payoutThr, setPayoutThr] = useState(1.0);
+  const [triggering, setTriggering] = useState(false);
+  const [triggerMsg, setTriggerMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchLiveVoteReport(session.token)
+      .then(r => setReport(r))
+      .catch(e => setError(e instanceof Error ? e.message : "Fehler beim Laden"));
+  }, [session.token]);
+
+  const loadShadow = () => {
+    fetchShadowOutcomes(session.token, { goodPayoutThreshold: payoutThr })
+      .then(s => { setShadow(s); setLoading(false); })
+      .catch(e => { setError(e instanceof Error ? e.message : "Fehler beim Laden"); setLoading(false); });
+  };
+  useEffect(() => { loadShadow(); }, [payoutThr]);
+
+  const triggerResolve = async () => {
+    setTriggering(true);
+    try {
+      const r = await triggerShadowOutcomeResolver(session.token);
+      setTriggerMsg(r.message);
+      setTimeout(() => { setTriggerMsg(null); loadShadow(); }, 5000);
+    } catch (e) {
+      setTriggerMsg(e instanceof Error ? e.message : "Fehler");
+    } finally {
+      setTriggering(false);
+    }
+  };
+
+  if (loading && !shadow) return <p style={{ color: C.dim, padding: "2rem", textAlign: "center" }}>Lade Research Lab…</p>;
+  if (error && !shadow)   return <p style={{ color: C.err, padding: "1rem" }}>{error}</p>;
+  if (!shadow) return null;
+
+  const res = shadow.resolution;
+  const readiness = shadow.readiness;
+  const meridian  = shadow.meridian;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
+
+      {/* Hero-KPIs — der Zustand der Forschungsplattform auf einen Blick */}
+      <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
+        <KpiCard label="Resolved Outcomes" value={res.resolved.toLocaleString("de-DE")} color={C.ok}
+          sub={`${res.unresolved.toLocaleString("de-DE")} pending · ${res.error} Errors`} />
+        {readiness && (
+          <KpiCard label="Training Readiness" value={`${readiness.score}%`} color={C.purple}
+            sub={`Coverage ${readiness.coverageDays >= 1 ? Math.round(readiness.coverageDays) + " Tage" : "< 1 Tag"} · Benchmark ${readiness.benchmarkReady ? "✓" : "✗"}`} />
+        )}
+        {meridian?.baseRateGoodPct != null && (
+          <KpiCard label="Basisrate „gut“" value={`${meridian.baseRateGoodPct}%`} color={C.info}
+            sub={`Posts ≥ ${shadow.thresholds.goodPayoutThreshold} SBD im Gesamtbestand`} />
+        )}
+        {meridian?.vote != null && (
+          <KpiCard label="Meridian Vote / Skip" value={`${meridian.vote.toFixed(2)} / ${meridian.skip?.toFixed(2) ?? "—"}`} color={C.purple}
+            sub="Median-Payout (SBD) gevotet vs. geskippt" />
+        )}
+        {shadow.matched && (
+          <KpiCard label="Matched Cohort" value={shadow.matched.n.toLocaleString("de-DE")} color={C.ok}
+            sub="Kandidaten von v3 UND v4 gescort" />
         )}
       </div>
 
-      <ShadowOutcomeSection session={session} />
+      <ModelArenaSection shadow={shadow} payoutThr={payoutThr} setPayoutThr={setPayoutThr}
+        onResolve={() => void triggerResolve()} triggering={triggering} triggerMsg={triggerMsg} />
+
+      {report ? <TimingAnalysisSection report={report} /> : (
+        <div style={card}><p style={{ color: C.dim, fontSize: "0.82rem", margin: 0 }}>Lade Timing-Analyse…</p></div>
+      )}
+
+      {/* Datenbasis & Pipeline */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: "0.75rem" }}>
+        {shadow.timeline  && <ResearchTimelinePanel t={shadow.timeline} />}
+        {shadow.readiness && <DataReadinessPanel r={shadow.readiness} />}
+        {report && <DataQualityPanel report={report} />}
+        {report && <ModelBenchmarkPanel report={report} />}
+      </div>
+
+      <BestMissedPanel shadow={shadow} />
       <AuthorTrustSection session={session} />
     </div>
   );
 }
+
 
 // ── Main AdminDashboard ───────────────────────────────────────────────────────
 
