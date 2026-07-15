@@ -21,6 +21,7 @@ import { startPayoutSync } from "./jobs/payoutSync.js";
 import { startSignalCompute } from "./jobs/signalCompute.js";
 import { startCopilotShadow } from "./jobs/copilotShadowJob.js";
 import { startShadowOutcomeResolver } from "./jobs/shadowOutcomeResolverJob.js";
+import { runV5Training } from "./jobs/v5Training.js";
 import { startOpportunityRefresh } from "./jobs/opportunityRefreshJob.js";
 import { startGrowthSnapshotSampler } from "./jobs/growthSnapshotSampler.js";
 import { startRetention } from "./jobs/retentionJob.js";
@@ -101,6 +102,15 @@ try {
   backfillModelPredictions(getDb(), log);
 } catch (err) {
   log.warn({ err }, "[ModelPredictions] startup backfill failed (non-fatal)");
+}
+
+// v5 shadow model: fit its calibration from the counterfactual labels (pure SQL
+// + math, no chain calls). v5 ships no priors — without this fit it won't score.
+// The daily shadow resolver refits after each run to pick up new labels.
+try {
+  runV5Training(log);
+} catch (err) {
+  log.warn({ err }, "[V5Training] startup fit failed (non-fatal)");
 }
 
 // Schedulers that only register a setTimeout (no immediate I/O) — safe to start now.

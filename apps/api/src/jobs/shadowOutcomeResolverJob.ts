@@ -20,6 +20,7 @@ import {
   type SnapshotVote,
 } from "../chain/counterfactualCuration.js";
 import { getDb } from "../db/index.js";
+import { runV5Training } from "./v5Training.js";
 
 const RUN_HOUR_UTC   = 6;
 const RUN_MINUTE_UTC = 0;
@@ -216,6 +217,9 @@ export async function runShadowOutcomeResolver(log: typeof console = console): P
       `[ShadowResolver] Done — resolved=${resolved} missing=${missing} errors=${errors} ` +
       `cfLabeled=${cfLabeled} (errors will retry next daily run)`
     );
+
+    // Refit the v5 calibration on the grown label set (pure SQL + math, non-fatal).
+    try { runV5Training(log); } catch (err) { log.warn("[ShadowResolver] v5 refit failed:", err); }
   } finally {
     _running = false;
   }

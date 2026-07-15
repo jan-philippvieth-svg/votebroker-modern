@@ -19,6 +19,7 @@ import { loadStrategy } from "../strategy/strategyStore.js";
 import { fetchRecentPostsWithVotes, type PostOpportunity } from "../chain/recentPosts.js";
 import { calcOpportunityScore, OPPORTUNITY_GATE } from "../chain/opportunityScore.js";
 import { calcOpportunityScoreV4, V4_VERSION, type V4Result, type V4Params } from "../chain/opportunityScoreV4.js";
+import { calcOpportunityScoreV5, getActiveV5Calibration, type V5Result } from "../chain/opportunityScoreV5.js";
 import { MIN_GROWTH_FACTOR_SAMPLE } from "./signalCompute.js";
 import { getPostCacheMetrics } from "../chain/postCache.js";
 import { vpCostBps, dynamicBudgetPct } from "../curation/budgetMath.js";
@@ -304,6 +305,13 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
   const rows: ShadowRow[] = [];
   let remainingBudgetBps  = vpCtx.budgetBps;
 
+  // v5 shadow model (research): needs a fitted calibration (v5Training at startup /
+  // after resolver runs) — without one v5 writes no rows. Results are keyed by
+  // author/permlink for the dual-write below; per ADR-006 v5 adds NO columns to
+  // vb_copilot_shadow_runs and lands exclusively in vb_model_predictions.
+  const v5Cal    = getActiveV5Calibration();
+  const v5ByPost = new Map<string, V5Result>();
+
   // Sort rules by priority (mirrors buildVotePlan sort)
   const PRIORITY: Record<StrategyCategory, number> = {
     immer_voten: 50, lieblingsautor: 40, bevorzugt: 30, normal: 20, niedrig: 10, ignorieren: 0,
@@ -430,6 +438,23 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
       score:    v4Pick.v4.score,
       diverges: v4Pick.p.permlink !== best.permlink,
     });
+
+    // ── Shadow model v5 (research) — EV verdict on the SAME logged candidate.
+    // pGood comes from v4's verdict on that candidate; calcOpportunityScoreV5
+    // returns null when this voter has no fitted efficiency scale.
+    if (v5Cal) {
+      const v5 = calcOpportunityScoreV5({
+        voter:              username,
+        author:             rule.username,
+        category:           rule.category,
+        ageMinutes:         best.ageMinutes,
+        remainingHours:     best.remainingHours,
+        pendingPayoutSbd:   best.pendingPayoutSbd,
+        v4PGood:            v4OnBest.pGood,
+        suggestedWeightBps: weightBps,
+      }, v5Cal);
+      if (v5) v5ByPost.set(`${rule.username}/${best.permlink}`, v5);
+    }
 
     // Opportunity gate check (composite score, not age-only)
     if (!oppResult.wouldAct) {
@@ -617,6 +642,30 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
           score:        row.v4_score ?? null,
           rawJson:      row.v4_components ?? null,
           predictedAt:  row.run_at,
+        });
+      }
+      // v5 shares the decision_id too and lands ONLY here (ADR-006: no legacy
+      // columns). predicted_sp carries its EV scaled to the planner weight.
+      const v5 = v5ByPost.get(`${row.author}/${row.permlink}`);
+      if (v5) {
+        upsertModelPrediction(db, {
+          decisionId:         row.id,
+          model:              "v5",
+          modelVersion:       v5.version,
+          contextKind:        "decision",
+          voter:              row.username,
+          author:             row.author,
+          permlink:           row.permlink,
+          decisionType:       v5.hardSkip != null ? "skip_hard" : v5.wouldAct ? "would_vote" : "skip_score",
+          wouldVote:          v5.wouldAct ? 1 : 0,
+          predictedSp:        v5.predictedSp,
+          score:              v5.score,
+          suggestedWeightBps: row.suggested_weight_bps,
+          rawJson:            JSON.stringify({
+            ...v5.components,
+            evSpPerVp: v5.evSpPerVp, threshold: v5.threshold, hardSkip: v5.hardSkip,
+          }),
+          predictedAt:        row.run_at,
         });
       }
     }
