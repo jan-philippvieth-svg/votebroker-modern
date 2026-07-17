@@ -1073,9 +1073,13 @@ export function registerUserSettingsRoutes(app: FastifyInstance): void {
     if (body.curationModel !== undefined && !isValidCurationModel(body.curationModel)) {
       return reply.code(400).send({ error: "invalid_curation_model", message: "Modell muss 'weight' oder 'rshares' sein" });
     }
+    if (body.copilotEnabled !== undefined && typeof body.copilotEnabled !== "boolean") {
+      return reply.code(400).send({ error: "invalid_copilot_enabled", message: "copilotEnabled muss boolean sein" });
+    }
     return saveUserSettings(session.user.username, {
-      timezone:      typeof body.timezone === "string" ? body.timezone : undefined,
-      curationModel: isValidCurationModel(body.curationModel) ? body.curationModel : undefined,
+      timezone:       typeof body.timezone === "string" ? body.timezone : undefined,
+      curationModel:  isValidCurationModel(body.curationModel) ? body.curationModel : undefined,
+      copilotEnabled: typeof body.copilotEnabled === "boolean" ? body.copilotEnabled : undefined,
     });
   });
 }

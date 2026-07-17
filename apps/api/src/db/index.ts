@@ -559,6 +559,12 @@ function runMigrations(db: Database): void {
     if (usCols.length > 0 && !usCols.includes("curation_model")) {
       db.exec("ALTER TABLE user_settings ADD COLUMN curation_model TEXT");
     }
+    // user_settings: per-user CoPilot master switch (Phase-B kill switch, ADR-008
+    // follow-up). NULL = enabled — preserves behavior for existing consented users;
+    // 0 = off: no shadow evaluation and, once the executor exists, no broadcasts.
+    if (usCols.length > 0 && !usCols.includes("copilot_enabled")) {
+      db.exec("ALTER TABLE user_settings ADD COLUMN copilot_enabled INTEGER");
+    }
     // audit_events: vote source ('vote_plan' | 'opportunities' | 'manual') — lets the
     // dashboard mark manual votes (e.g. from the Opportunities tab) in today's runs.
     // NULL on historical rows = source unknown (no badge shown).

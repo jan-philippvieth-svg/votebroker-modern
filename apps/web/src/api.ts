@@ -942,8 +942,9 @@ export async function fetchTodayStats(token: string): Promise<TodayStats> {
 // ── User Settings ─────────────────────────────────────────────────────────────
 
 export interface UserSettings {
-  timezone:      string;
-  curationModel: CurationModel;
+  timezone:       string;
+  curationModel:  CurationModel;
+  copilotEnabled: boolean;
 }
 
 export async function fetchUserSettings(token: string): Promise<UserSettings> {

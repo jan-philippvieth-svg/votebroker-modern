@@ -126,6 +126,17 @@ const translations = {
     actOpen:            "offen",
     actNewPost:         "neuer Post",
 
+    // ── Dashboard — CoPilot ───────────────────────────────────────────────────
+    copilotTitle:        "CoPilot",
+    copilotBadgeShadow:  "Beobachtungsmodus",
+    copilotStatusOn:     "Aktiv",
+    copilotStatusOff:    "Pausiert",
+    copilotOnHint:       "Der CoPilot bewertet alle 30 Minuten neue Posts deiner Autoren innerhalb deiner Strategie und protokolliert, was er tun würde. Er votet nicht selbst — jede Entscheidung bleibt bei dir.",
+    copilotOffHint:      "Der CoPilot ist aus: keine Bewertung deiner Vote-Gelegenheiten, keine Protokolle.",
+    copilotConsentHint:  "Benötigt die Auto-Vote-Freigabe in den Einstellungen, um Gelegenheiten bewerten zu dürfen.",
+    copilotConsentBtn:   "Zu den Einstellungen",
+    copilotSaveError:    "Speichern fehlgeschlagen — bitte erneut versuchen.",
+
     // ── Dashboard — Empty states ──────────────────────────────────────────────
     emptyAuthors:       "Baue deine Autoren-Strategie",
     emptyAuthorsSub:    "Analysiere deine Vote-History – VoteBroker schlägt passende Autoren vor.",
@@ -957,6 +968,17 @@ const translations = {
     actVotesInSession:  "votes in session",
     actOpen:            "open",
     actNewPost:         "new post",
+
+    // ── Dashboard — CoPilot ───────────────────────────────────────────────────
+    copilotTitle:        "CoPilot",
+    copilotBadgeShadow:  "Observation mode",
+    copilotStatusOn:     "Active",
+    copilotStatusOff:    "Paused",
+    copilotOnHint:       "Every 30 minutes the CoPilot evaluates new posts from your authors within your strategy and logs what it would do. It never votes on its own — every decision stays with you.",
+    copilotOffHint:      "The CoPilot is off: no evaluation of your vote opportunities, no logs.",
+    copilotConsentHint:  "Requires the auto-vote permission in Settings before it may evaluate opportunities.",
+    copilotConsentBtn:   "Open Settings",
+    copilotSaveError:    "Saving failed — please try again.",
 
     // ── Dashboard — Empty states ──────────────────────────────────────────────
     emptyAuthors:       "Build your author strategy",

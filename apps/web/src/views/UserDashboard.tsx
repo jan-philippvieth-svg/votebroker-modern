@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Users, Dna, Target, type LucideIcon } from "lucide-react";
+import { Users, Dna, Target, Bot, type LucideIcon } from "lucide-react";
 import { todayString, startOfLocalDay, localDateString } from "../utils/timezone";
 import type {
   AuthSession, CurationProfile, DailyEarnings, DailyHistoryPoint, DailyHistoryResult,
@@ -9,6 +9,7 @@ import type {
 } from "../api";
 import { fetchGrowthAnalytics, fetchGrowthAnalyticsVersion, fetchVBEarnings, fetchVpBudget } from "../api";
 import { fetchDailyHistory, fetchGrowthData, fetchPendingCuration, fetchTodayStats } from "../api";
+import { fetchUserSettings, updateUserSettings, getConsentState } from "../api";
 import { createTranslator, type Locale, type TranslationKey } from "../i18n";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -2132,6 +2133,112 @@ function makeFmt(timezone: string, locale: string) {
   };
 }
 
+// ── CoPilot master switch ─────────────────────────────────────────────────────
+// Per-user on/off for the CoPilot (user_settings.copilot_enabled). Today this
+// gates the shadow evaluation ("would vote" logs); once the Phase-B executor
+// exists, the same switch is the hard kill switch for autonomous votes.
+// 🔵 info = operative control; 🟠 warn badge = observation mode (not live yet).
+
+function CopilotCard({ session, onTabChange, t }: {
+  session: AuthSession;
+  onTabChange: (tab:"dna"|"dashboard"|"community"|"billing")=>void;
+  t: (k: TranslationKey)=>string;
+}) {
+  const [enabled,    setEnabled]    = useState<boolean|null>(null);   // null = loading
+  const [hasConsent, setHasConsent] = useState<boolean|null>(null);   // null = unknown
+  const [saving,     setSaving]     = useState(false);
+  const [saveError,  setSaveError]  = useState(false);
+
+  useEffect(() => {
+    fetchUserSettings(session.token)
+      .then(s => setEnabled(s.copilotEnabled))
+      .catch(() => setEnabled(true));
+    getConsentState(session.token)
+      .then(cs => setHasConsent(cs.active.some(c => c.type === "auto_vote" && c.status !== "revoked")))
+      .catch(() => setHasConsent(null));
+  }, [session.token]);
+
+  const toggle = () => {
+    if (enabled === null || saving) return;
+    const next = !enabled;
+    setEnabled(next);                       // optimistic; revert on error
+    setSaving(true); setSaveError(false);
+    updateUserSettings(session.token, { copilotEnabled: next })
+      .then(s => setEnabled(s.copilotEnabled))
+      .catch(() => { setEnabled(!next); setSaveError(true); })
+      .finally(() => setSaving(false));
+  };
+
+  const loading = enabled === null;
+  const on      = enabled === true;
+  const accent  = on ? C.info : C.faint;
+
+  return (
+    <div style={{ ...card, display:"flex", alignItems:"center", gap:"1rem", padding:"1.1rem 1.5rem" }}>
+      <Bot size={26} color={accent} strokeWidth={1.5} style={{ flexShrink:0 }} />
+      <div style={{ flex:1, minWidth:0 }}>
+        <div style={{ display:"flex", alignItems:"center", gap:"0.55rem", flexWrap:"wrap" }}>
+          <span style={{ color:C.text, fontSize:"0.95rem", fontWeight:700 }}>{t("copilotTitle")}</span>
+          <span style={{ color:accent, fontSize:"0.78rem", fontWeight:700 }}>
+            {loading ? "…" : on ? t("copilotStatusOn") : t("copilotStatusOff")}
+          </span>
+          {on && (
+            <span style={{ background:C.warn+"18", border:`1px solid ${C.warn}45`, borderRadius:"6px", color:C.warn, fontSize:"0.66rem", fontWeight:700, padding:"0.12rem 0.5rem" }}>
+              {t("copilotBadgeShadow")}
+            </span>
+          )}
+        </div>
+        <p style={{ color:C.muted, fontSize:"0.8rem", lineHeight:1.45, margin:"0.3rem 0 0" }}>
+          {loading ? "" : on ? t("copilotOnHint") : t("copilotOffHint")}
+        </p>
+        {saveError && (
+          <p style={{ color:C.err, fontSize:"0.75rem", margin:"0.3rem 0 0" }}>{t("copilotSaveError")}</p>
+        )}
+        {on && hasConsent === false && (
+          <p style={{ color:C.warn, fontSize:"0.75rem", margin:"0.3rem 0 0" }}>
+            {t("copilotConsentHint")}{" "}
+            <button type="button" onClick={()=>onTabChange("billing")} style={{ background:"none", border:"none", color:C.info, cursor:"pointer", fontSize:"0.75rem", fontWeight:700, padding:0, textDecoration:"underline" }}>
+              {t("copilotConsentBtn")}
+            </button>
+          </p>
+        )}
+      </div>
+      {/* Toggle switch */}
+      <button
+        type="button"
+        onClick={toggle}
+        disabled={loading || saving}
+        aria-checked={on}
+        role="switch"
+        aria-label={t("copilotTitle")}
+        style={{
+          background: on ? C.info : C.inner2,
+          border: `1px solid ${on ? C.info : C.border2}`,
+          borderRadius: "999px",
+          cursor: loading || saving ? "wait" : "pointer",
+          flexShrink: 0,
+          height: "28px",
+          padding: "2px",
+          position: "relative",
+          transition: "background 0.15s ease",
+          width: "52px",
+        }}
+      >
+        <span style={{
+          background: "#fff",
+          borderRadius: "50%",
+          boxShadow: "0 1px 3px rgba(17,37,45,0.25)",
+          display: "block",
+          height: "22px",
+          transform: on ? "translateX(24px)" : "translateX(0)",
+          transition: "transform 0.15s ease",
+          width: "22px",
+        }}/>
+      </button>
+    </div>
+  );
+}
+
 export function UserDashboard(props: {
   session: AuthSession; locale: Locale; timezone?: string;
   snapshot: SteemAccountSnapshot|null; snapshotLoading: boolean; snapshotRefreshedAt?: Date;
@@ -2297,6 +2404,9 @@ export function UserDashboard(props: {
         onRefresh={props.onRefreshSnapshot} onLoadOpps={props.onLoadOpportunities}
         onTabChange={props.onTabChange} t={t}
       />
+
+      {/* 3b. CoPilot-Schalter — per-User an/aus (Kill-Switch für Phase B) */}
+      <CopilotCard session={props.session} onTabChange={props.onTabChange} t={t} />
 
       {/* 4. VP-Budget: täglicher Verbrauch vs. Regen */}
       <VpBudgetRow budget={vpBudget} todayWeightBps={todayStats?.totalWeightBps ?? null} t={t} />

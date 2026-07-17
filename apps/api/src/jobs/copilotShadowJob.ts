@@ -715,10 +715,14 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
 
 function getEligibleUsers(): string[] {
   const db = getDb();
-  // Users with granted auto_vote consent
+  // Users with granted auto_vote consent whose CoPilot switch is on
+  // (user_settings.copilot_enabled: NULL/1 = on, 0 = off — the per-user
+  // master switch from the dashboard; also the Phase-B executor kill switch).
   const rows = db.prepare(`
-    SELECT DISTINCT username FROM consents
-    WHERE type = 'auto_vote' AND status = 'granted' AND revoked_at IS NULL
+    SELECT DISTINCT c.username FROM consents c
+    LEFT JOIN user_settings us ON us.username = c.username
+    WHERE c.type = 'auto_vote' AND c.status = 'granted' AND c.revoked_at IS NULL
+      AND COALESCE(us.copilot_enabled, 1) = 1
   `).all() as Array<{ username: string }>;
 
   // Filter to those who also have a strategy configured

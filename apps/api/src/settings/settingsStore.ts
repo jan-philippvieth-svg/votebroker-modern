@@ -10,8 +10,11 @@ export type CurationModel = "weight" | "rshares";
 export const DEFAULT_CURATION_MODEL: CurationModel = "weight";
 
 export interface UserSettings {
-  timezone:      string;
-  curationModel: CurationModel;
+  timezone:       string;
+  curationModel:  CurationModel;
+  // Per-user CoPilot master switch. Gates the shadow evaluation today and is the
+  // hard kill switch for the Phase-B executor. Default true (NULL in DB).
+  copilotEnabled: boolean;
 }
 
 /** Validates that a value is a supported curation model. */
@@ -33,12 +36,14 @@ export function isValidTimezone(tz: unknown): tz is string {
 export function getUserSettings(username: string): UserSettings {
   const db = getDb();
   const row = db.prepare(
-    "SELECT timezone, curation_model FROM user_settings WHERE username = ?"
-  ).get(username) as { timezone: string; curation_model: string | null } | undefined;
+    "SELECT timezone, curation_model, copilot_enabled FROM user_settings WHERE username = ?"
+  ).get(username) as { timezone: string; curation_model: string | null; copilot_enabled: number | null } | undefined;
   return {
     timezone:      row?.timezone ?? DEFAULT_TIMEZONE,
     // New users (no row) and rows predating the column default to weight.
     curationModel: isValidCurationModel(row?.curation_model) ? row!.curation_model as CurationModel : DEFAULT_CURATION_MODEL,
+    // NULL (pre-column rows / new users) = enabled; only an explicit 0 disables.
+    copilotEnabled: row?.copilot_enabled !== 0,
   };
 }
 
@@ -54,16 +59,18 @@ export function saveUserSettings(username: string, settings: Partial<UserSetting
   const db = getDb();
   const current = getUserSettings(username);
   const next: UserSettings = {
-    timezone:      settings.timezone      ?? current.timezone,
-    curationModel: settings.curationModel ?? current.curationModel,
+    timezone:       settings.timezone       ?? current.timezone,
+    curationModel:  settings.curationModel  ?? current.curationModel,
+    copilotEnabled: settings.copilotEnabled ?? current.copilotEnabled,
   };
   db.prepare(`
-    INSERT INTO user_settings (username, timezone, curation_model, updated_at)
-    VALUES (?, ?, ?, datetime('now'))
+    INSERT INTO user_settings (username, timezone, curation_model, copilot_enabled, updated_at)
+    VALUES (?, ?, ?, ?, datetime('now'))
     ON CONFLICT(username) DO UPDATE SET
-      timezone       = excluded.timezone,
-      curation_model = excluded.curation_model,
-      updated_at     = excluded.updated_at
-  `).run(username, next.timezone, next.curationModel);
+      timezone        = excluded.timezone,
+      curation_model  = excluded.curation_model,
+      copilot_enabled = excluded.copilot_enabled,
+      updated_at      = excluded.updated_at
+  `).run(username, next.timezone, next.curationModel, next.copilotEnabled ? 1 : 0);
   return next;
 }
