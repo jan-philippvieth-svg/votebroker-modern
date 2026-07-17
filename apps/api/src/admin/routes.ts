@@ -452,16 +452,21 @@ function getShadowOutcomes(goodPayoutThreshold: number, goodVoteThreshold: numbe
     good_payout: number; // 1 if payout >= threshold, else 0
     n: number;
   };
+  // This block is presented as v3's confusion matrix. Since the operative
+  // `decision` is v4-gated (ADR-008), v3's verdict comes from
+  // vb_model_predictions; COALESCE covers rows older than the dual-write.
   const matrixRows = db.prepare(`
     SELECT
-      decision,
-      CASE WHEN resolved_payout_sbd >= @payout THEN 1 ELSE 0 END AS good_payout,
+      COALESCE(mp.decision_type, r.decision) AS decision,
+      CASE WHEN r.resolved_payout_sbd >= @payout THEN 1 ELSE 0 END AS good_payout,
       COUNT(*) AS n
-    FROM vb_copilot_shadow_runs
-    WHERE outcome_status = 'resolved'
-      AND decision IN ('would_vote', 'skip_score', 'skip_budget')
-      AND author IS NOT NULL AND permlink IS NOT NULL
-    GROUP BY decision, good_payout
+    FROM vb_copilot_shadow_runs r
+    LEFT JOIN vb_model_predictions mp
+      ON mp.decision_id = r.id AND mp.model = 'v3' AND mp.context_kind = 'decision'
+    WHERE r.outcome_status = 'resolved'
+      AND COALESCE(mp.decision_type, r.decision) IN ('would_vote', 'skip_score', 'skip_budget')
+      AND r.author IS NOT NULL AND r.permlink IS NOT NULL
+    GROUP BY COALESCE(mp.decision_type, r.decision), good_payout
   `).all({ payout: goodPayoutThreshold }) as MatrixRow[];
 
   let tp = 0, fp = 0, fn = 0, tn = 0;
@@ -671,13 +676,20 @@ function getShadowOutcomes(goodPayoutThreshold: number, goodVoteThreshold: numbe
     decision: string; v4_decision: string;
     resolved_payout_sbd: number; cf_curation_sp: number | null;
   };
+  // v3's verdict: since COPILOT_DECISION_MODEL=v4 (ADR-008) the operative
+  // `decision` column is v4-gated, so v3's own verdict lives in
+  // vb_model_predictions (Phase-2 dual-write). COALESCE falls back to the
+  // decision column for rows older than the dual-write, where both are identical.
   const matchedRows = db.prepare(`
-    SELECT decision, v4_decision, resolved_payout_sbd, cf_curation_sp
-    FROM vb_copilot_shadow_runs
-    WHERE outcome_status = 'resolved'
-      AND v4_decision IN ('would_vote', 'skip_score', 'skip_hard')
-      AND decision IN ('would_vote', 'skip_score', 'skip_budget')
-      AND author IS NOT NULL AND permlink IS NOT NULL
+    SELECT COALESCE(mp.decision_type, r.decision) AS decision,
+           r.v4_decision, r.resolved_payout_sbd, r.cf_curation_sp
+    FROM vb_copilot_shadow_runs r
+    LEFT JOIN vb_model_predictions mp
+      ON mp.decision_id = r.id AND mp.model = 'v3' AND mp.context_kind = 'decision'
+    WHERE r.outcome_status = 'resolved'
+      AND r.v4_decision IN ('would_vote', 'skip_score', 'skip_hard')
+      AND COALESCE(mp.decision_type, r.decision) IN ('would_vote', 'skip_score', 'skip_budget')
+      AND r.author IS NOT NULL AND r.permlink IS NOT NULL
   `).all() as MatchedRow[];
 
   const median = (xs: number[]): number | null => {

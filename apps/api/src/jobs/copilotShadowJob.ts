@@ -10,6 +10,12 @@
  *
  * Scoring gate: candidates below the per-category minimum postScore are rejected.
  * This prevents spending VP on stale posts when a fresher post may appear soon.
+ *
+ * Decision model: which model gates the operative `decision` is configured via
+ * COPILOT_DECISION_MODEL (config.ts, default v4 — ADR-008). Candidate selection
+ * (which post of an author) stays v3's ranking: the matched-cohort evidence
+ * validates v4's verdicts on exactly these logged candidates, not v4's own
+ * picks. All models keep recording their own verdicts in vb_model_predictions.
  */
 
 import { randomUUID } from "node:crypto";
@@ -24,6 +30,7 @@ import { MIN_GROWTH_FACTOR_SAMPLE } from "./signalCompute.js";
 import { getPostCacheMetrics } from "../chain/postCache.js";
 import { vpCostBps, dynamicBudgetPct } from "../curation/budgetMath.js";
 import { upsertModelPrediction } from "../chain/modelPredictions.js";
+import { copilotConfig } from "../config.js";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -304,6 +311,10 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
   // 5. Evaluate each rule → build shadow decisions
   const rows: ShadowRow[] = [];
   let remainingBudgetBps  = vpCtx.budgetBps;
+  const decisionModel     = copilotConfig.decisionModel;
+  // v3's own gate verdict per row id — the operative `decision` may be gated by
+  // another model, but v3's vb_model_predictions row must record v3's verdict.
+  const v3VerdictById = new Map<string, "would_vote" | "skip_score">();
 
   // v5 shadow model (research): needs a fitted calibration (v5Training at startup /
   // after resolver runs) — without one v5 writes no rows. Results are keyed by
@@ -331,6 +342,7 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
       vpBudgetBps:       vpCtx.budgetBps,
       remainingBudgetBps,
       opportunityGate:   OPPORTUNITY_GATE,
+      decision_model:    decisionModel,
       whaleSignal:       whale,
     };
 
@@ -456,10 +468,20 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
       if (v5) v5ByPost.set(`${rule.username}/${best.permlink}`, v5);
     }
 
-    // Opportunity gate check (composite score, not age-only)
-    if (!oppResult.wouldAct) {
+    // Opportunity gate check — gated by the configured decision model (ADR-008).
+    // v3's verdict is kept per row so its model-prediction row stays honest even
+    // when v4 makes the operative call.
+    const rowId      = randomUUID();
+    const v3Verdict  = oppResult.wouldAct ? "would_vote" as const : "skip_score" as const;
+    v3VerdictById.set(rowId, v3Verdict);
+    const gatePassed = decisionModel === "v4" ? v4OnBest.wouldAct : oppResult.wouldAct;
+    const gateSkipReason = decisionModel === "v4"
+      ? (v4OnBest.hardSkip ?? `v4 pGood ${v4OnBest.pGood.toFixed(3)} < threshold ${v4OnBest.threshold}`)
+      : (oppResult.skipReason ?? `opportunityScore ${oppResult.finalScore} < gate ${OPPORTUNITY_GATE}`);
+
+    if (!gatePassed) {
       rows.push({
-        id: randomUUID(), run_id: runId, username, run_at: runAt,
+        id: rowId, run_id: runId, username, run_at: runAt,
         decision:             "skip_score",
         ...v4Row,
         author:               rule.username,
@@ -472,7 +494,7 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
         vp_cost_bps:          costBps,
         expected_vote_usd:    Math.round((weightBps / 10_000) * vpCtx.voteUsd * 10_000) / 10_000,
         reasons_json:         null,
-        skip_reason:          oppResult.skipReason ?? `opportunityScore ${oppResult.finalScore} < gate ${OPPORTUNITY_GATE}`,
+        skip_reason:          gateSkipReason,
         vp_bps_at_run:        vpCtx.vpBps,
         vp_budget_bps:        vpCtx.budgetBps,
         signals_json:         JSON.stringify({
@@ -497,7 +519,7 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
     // Budget check
     if (costBps > remainingBudgetBps) {
       rows.push({
-        id: randomUUID(), run_id: runId, username, run_at: runAt,
+        id: rowId, run_id: runId, username, run_at: runAt,
         decision:             "skip_budget",
         ...v4Row,
         author:               rule.username,
@@ -535,6 +557,9 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
     const reasons: string[] = [];
     if (rule.selectionReasons?.length) reasons.push(...rule.selectionReasons.slice(0, 2));
     reasons.push(`Kategorie: ${rule.category} — opportunityScore ${oppResult.finalScore}`);
+    if (decisionModel === "v4") {
+      reasons.push(`Entscheidung v4: pGood ${(v4OnBest.pGood * 100).toFixed(0)} % ≥ Schwelle ${(v4OnBest.threshold * 100).toFixed(0)} %`);
+    }
     if (oppResult.components.timing >= 8) reasons.push("Optimales Curation-Fenster (10–30 min)");
     if (oppResult.components.signalCurators > 0) reasons.push(`Signal-Kuratoren: +${oppResult.components.signalCurators} Pts`);
     if (oppResult.components.payoutSweetspot >= 20) reasons.push("Payout-Sweetspot: frühzeitig im Pool");
@@ -545,7 +570,7 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
     remainingBudgetBps -= costBps;
 
     rows.push({
-      id: randomUUID(), run_id: runId, username, run_at: runAt,
+      id: rowId, run_id: runId, username, run_at: runAt,
       decision:             "would_vote",
       ...v4Row,
       author:               rule.username,
@@ -612,6 +637,10 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
     for (const row of rows) insert.run({ ...V4_NULL, ...row });
     for (const row of rows) {
       if (!row.author || !row.permlink) continue;
+      // v3 records its OWN gate verdict where one was evaluated (may differ from
+      // the operative decision since v4 gates it — ADR-008). Pipeline-level skips
+      // (no_posts / already_voted) have no verdict and fall through unchanged.
+      const v3Decision = v3VerdictById.get(row.id) ?? row.decision;
       upsertModelPrediction(db, {
         decisionId:         row.id,
         model:              "v3",
@@ -619,8 +648,8 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
         voter:              row.username,
         author:             row.author,
         permlink:           row.permlink,
-        decisionType:       row.decision,
-        wouldVote:          row.decision === "would_vote" ? 1 : 0,
+        decisionType:       v3Decision,
+        wouldVote:          v3Decision === "would_vote" ? 1 : 0,
         score:              row.post_score,
         suggestedWeightBps: row.suggested_weight_bps,
         expectedValueSbd:   row.expected_vote_usd,

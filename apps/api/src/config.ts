@@ -56,6 +56,15 @@ export const steemNetworkConfig = {
   addressPrefix: process.env.STEEM_ADDRESS_PREFIX ?? "STM"
 };
 
+// Which opportunity model gates the CoPilot's operative decision (the
+// `decision` column in vb_copilot_shadow_runs). v4 is the default since
+// 2026-07-17 (ADR-008); COPILOT_DECISION_MODEL=v3 rolls back without a code
+// change. Regardless of this flag, all models keep writing their own verdicts
+// to vb_model_predictions, so the Modell-Arena stays comparable.
+export const copilotConfig = {
+  decisionModel: (process.env.COPILOT_DECISION_MODEL === "v3" ? "v3" : "v4") as "v3" | "v4"
+};
+
 export const broadcastConfig = {
   account: process.env.VOTEBROKER_BROADCAST_ACCOUNT ?? "votebroker",
   postingWif: process.env.VOTEBROKER_POSTING_WIF ?? "",
