@@ -521,6 +521,16 @@ function initSchema(db: Database): void {
       table_count  INTEGER NOT NULL,
       sampled_at   TEXT    NOT NULL
     );
+
+    -- Weekly model comparison reports (v5-Plan Phase 3). One row per report date;
+    -- report_json holds the full ModelComparisonReport (metrics on the cf-efficiency
+    -- target: rank correlation, MAE, yield simulation). Written by
+    -- jobs/modelComparisonReport.ts, read by /api/admin/model-reports.
+    CREATE TABLE IF NOT EXISTS vb_model_reports (
+      report_date  TEXT PRIMARY KEY,   -- YYYY-MM-DD (UTC)
+      generated_at TEXT NOT NULL,      -- ISO
+      report_json  TEXT NOT NULL
+    );
   `);
 }
 

@@ -22,6 +22,7 @@ import { startSignalCompute } from "./jobs/signalCompute.js";
 import { startCopilotShadow } from "./jobs/copilotShadowJob.js";
 import { startShadowOutcomeResolver } from "./jobs/shadowOutcomeResolverJob.js";
 import { runV5Training } from "./jobs/v5Training.js";
+import { startModelComparisonReport } from "./jobs/modelComparisonReport.js";
 import { startOpportunityRefresh } from "./jobs/opportunityRefreshJob.js";
 import { startGrowthSnapshotSampler } from "./jobs/growthSnapshotSampler.js";
 import { startRetention } from "./jobs/retentionJob.js";
@@ -118,6 +119,7 @@ try {
 startDailyFeePostScheduler(log);
 startDailyDevlogScheduler(log);
 startPayoutSync(log);
+startModelComparisonReport(log);   // weekly v3/v4/v5 report; startup catch-up after 90s (pure SQL)
 
 // Jobs that make immediate Steem/external API calls are delayed 30s so Docker's
 // health check (start_period 90s, first check at 15s) can succeed before we

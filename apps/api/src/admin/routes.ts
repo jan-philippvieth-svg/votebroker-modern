@@ -1069,6 +1069,37 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
     return { status: "started", message: "Shadow outcome resolver running in background" };
   });
 
+  // ── Weekly model comparison reports (v5-Plan Phase 3) ───────────────────────
+
+  app.get("/api/admin/model-reports", {
+    schema: { tags: ["Admin"], summary: "Wöchentliche Modellvergleichs-Reports v3/v4/v5 (Effizienz-Target)" }
+  }, async (request, reply) => {
+    if (!requireAdmin(request)) return reply.code(403).send({ error: "forbidden" });
+    const query = (request.query ?? {}) as Record<string, string>;
+    const limit = Math.min(Math.max(parseInt(query.limit ?? "8", 10) || 8, 1), 52);
+    const rows  = getDb().prepare(`
+      SELECT report_date, generated_at, report_json
+      FROM vb_model_reports
+      ORDER BY report_date DESC
+      LIMIT ?
+    `).all(limit) as Array<{ report_date: string; generated_at: string; report_json: string }>;
+    return {
+      reports: rows.map(r => ({
+        reportDate:  r.report_date,
+        generatedAt: r.generated_at,
+        report:      JSON.parse(r.report_json),
+      })),
+    };
+  });
+
+  app.post("/api/admin/model-reports/run-now", {
+    schema: { tags: ["Admin"], summary: "Modellvergleichs-Report sofort erzeugen (upsert für heute)" }
+  }, async (request, reply) => {
+    if (!requireAdmin(request)) return reply.code(403).send({ error: "forbidden" });
+    const { runModelComparisonReport } = await import("../jobs/modelComparisonReport.js");
+    return { status: "done", report: runModelComparisonReport(console) };
+  });
+
   // ── Post cache metrics ────────────────────────────────────────────────────────
 
   app.get("/api/admin/post-cache-metrics", {
