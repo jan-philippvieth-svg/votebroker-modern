@@ -35,6 +35,8 @@ services:
       VOTEBROKER_MANUAL_TOKEN_FALLBACK: ${VOTEBROKER_MANUAL_TOKEN_FALLBACK:-false}
       VOTEBROKER_DB_PATH: /app/data/votebroker.db
       VOTEBROKER_CONTENT_DIR: /app/data/content
+      # inflow_snipe: 'shadow' loggt nur, 'live' broadcastet (User-Go 2026-07-18)
+      INFLOW_SNIPE_MODE: ${INFLOW_SNIPE_MODE:-shadow}
     volumes:
       - votebroker_data:/app/data
     expose:
