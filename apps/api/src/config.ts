@@ -62,7 +62,17 @@ export const steemNetworkConfig = {
 // change. Regardless of this flag, all models keep writing their own verdicts
 // to vb_model_predictions, so the Modell-Arena stays comparable.
 export const copilotConfig = {
-  decisionModel: (process.env.COPILOT_DECISION_MODEL === "v3" ? "v3" : "v4") as "v3" | "v4"
+  decisionModel: (process.env.COPILOT_DECISION_MODEL === "v3" ? "v3" : "v4") as "v3" | "v4",
+  // Executor guardrails (Phase B1). Every autonomous broadcast must pass ALL of
+  // these — they are deliberately env-tunable without a code change, but the
+  // defaults are the contract: sustainable VP, bounded weight per vote.
+  // There is deliberately NO fixed votes-per-day cap: how many votes fit in a
+  // day follows from weight × available VP. The VP floor + resume threshold
+  // form a hysteresis (pause below the floor, resume only after recovering to
+  // the resume mark) so the executor doesn't flap right at the boundary.
+  maxWeightBps: Number(process.env.COPILOT_MAX_WEIGHT_BPS ?? 5_000), // hard cap per vote (50 %)
+  vpFloorBps:   Number(process.env.COPILOT_VP_FLOOR_BPS   ?? 8_000), // pause voting below 80 % VP
+  vpResumeBps:  Number(process.env.COPILOT_VP_RESUME_BPS  ?? 8_300), // resume only at ≥ 83 % VP
 };
 
 export const broadcastConfig = {

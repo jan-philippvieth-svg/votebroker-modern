@@ -364,7 +364,7 @@ export class VoteBroadcastError extends Error {
   }
 }
 
-export type VoteSource = "vote_plan" | "opportunities" | "manual";
+export type VoteSource = "vote_plan" | "opportunities" | "manual" | "copilot";
 
 export async function executeVote(token: string, payload: {
   author: string;
@@ -942,9 +942,10 @@ export async function fetchTodayStats(token: string): Promise<TodayStats> {
 // ── User Settings ─────────────────────────────────────────────────────────────
 
 export interface UserSettings {
-  timezone:       string;
-  curationModel:  CurationModel;
-  copilotEnabled: boolean;
+  timezone:        string;
+  curationModel:   CurationModel;
+  copilotEnabled:  boolean;
+  copilotAutonomy: boolean;
 }
 
 export async function fetchUserSettings(token: string): Promise<UserSettings> {

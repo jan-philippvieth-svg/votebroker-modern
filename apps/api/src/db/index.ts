@@ -565,6 +565,18 @@ function runMigrations(db: Database): void {
     if (usCols.length > 0 && !usCols.includes("copilot_enabled")) {
       db.exec("ALTER TABLE user_settings ADD COLUMN copilot_enabled INTEGER");
     }
+    // user_settings: CoPilot autonomy — REAL broadcasts. Opposite default from
+    // copilot_enabled: NULL/0 = off; only an explicit 1 (user opt-in via the
+    // dashboard toggle) lets the executor spend VP. Never default this on.
+    if (usCols.length > 0 && !usCols.includes("copilot_autonomy")) {
+      db.exec("ALTER TABLE user_settings ADD COLUMN copilot_autonomy INTEGER");
+    }
+    // user_settings: VP-hysteresis state of the executor (1 = paused after
+    // breaching the VP floor, cleared once VP recovers to the resume mark).
+    // Job state, not a user setting — settingsStore never touches it.
+    if (usCols.length > 0 && !usCols.includes("copilot_vp_cooldown")) {
+      db.exec("ALTER TABLE user_settings ADD COLUMN copilot_vp_cooldown INTEGER");
+    }
     // audit_events: vote source ('vote_plan' | 'opportunities' | 'manual') — lets the
     // dashboard mark manual votes (e.g. from the Opportunities tab) in today's runs.
     // NULL on historical rows = source unknown (no badge shown).
@@ -604,6 +616,12 @@ function runMigrations(db: Database): void {
       if (!csrCols.includes("cf_share"))       db.exec("ALTER TABLE vb_copilot_shadow_runs ADD COLUMN cf_share REAL");
       if (!csrCols.includes("cf_method"))      db.exec("ALTER TABLE vb_copilot_shadow_runs ADD COLUMN cf_method TEXT");
       if (!csrCols.includes("cf_computed_at")) db.exec("ALTER TABLE vb_copilot_shadow_runs ADD COLUMN cf_computed_at TEXT");
+      // Phase B: autonomous execution audit trail per decision row.
+      // executed_tx_id set = this would_vote became a real broadcast;
+      // executed_error set = executor tried and was blocked/failed (reason inside).
+      if (!csrCols.includes("executed_at"))    db.exec("ALTER TABLE vb_copilot_shadow_runs ADD COLUMN executed_at TEXT");
+      if (!csrCols.includes("executed_tx_id")) db.exec("ALTER TABLE vb_copilot_shadow_runs ADD COLUMN executed_tx_id TEXT");
+      if (!csrCols.includes("executed_error")) db.exec("ALTER TABLE vb_copilot_shadow_runs ADD COLUMN executed_error TEXT");
     }
     // vb_vote_outcomes provenance fields (added after initial schema)
     const outcomesCols = (db.prepare("PRAGMA table_info(vb_vote_outcomes)").all() as Array<{name:string}>).map(c=>c.name);

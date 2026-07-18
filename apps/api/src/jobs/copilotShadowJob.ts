@@ -31,6 +31,7 @@ import { getPostCacheMetrics } from "../chain/postCache.js";
 import { vpCostBps, dynamicBudgetPct } from "../curation/budgetMath.js";
 import { upsertModelPrediction } from "../chain/modelPredictions.js";
 import { copilotConfig } from "../config.js";
+import { executeCopilotVotes } from "./copilotExecutor.js";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -709,6 +710,33 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
     `budget=${(vpCtx.budgetBps / 100).toFixed(1)}% | ` +
     `postCache hits=${cm.hits} misses=${cm.misses} hitRate=${cm.hitRatePct}% avgAge=${cm.avgHitAgeMs}ms`
   );
+
+  // ── Phase B: autonomous execution ─────────────────────────────────────────
+  // Fresh would_vote decisions from THIS run become real broadcasts — but only
+  // for users who explicitly opted in (copilot_autonomy). The executor re-checks
+  // settings, consent, caps and broadcast policy on every single vote.
+  const voteCandidates = rows
+    .filter(r => r.decision === "would_vote" && r.author && r.permlink && r.suggested_weight_bps)
+    .map(r => ({
+      rowId:     r.id,
+      author:    r.author!,
+      permlink:  r.permlink!,
+      weightBps: r.suggested_weight_bps!,
+      category:  r.category,
+    }));
+  if (voteCandidates.length > 0) {
+    try {
+      await executeCopilotVotes({
+        username,
+        vpBps:            vpCtx.vpBps,
+        fullPowerVoteUsd: vpCtx.voteUsd,
+        candidates:       voteCandidates,
+        log,
+      });
+    } catch (err) {
+      log.warn(`[CoPilotShadow] ${username}: executor error`, err);
+    }
+  }
 }
 
 // ── Users to evaluate: those with auto_vote consent + strategy ────────────────

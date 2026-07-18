@@ -46,6 +46,29 @@ Scope:
 - follow user-defined automation rules
 - respect account status and voting-power limits
 - stop immediately after revoke
+- **autonomous CoPilot broadcasts** (since 2026-07-18): real server-side votes
+  via posting authority, without a live user session — but only in combination
+  with the separate `copilot_autonomy` opt-in (see below)
+
+#### Autonomous broadcasts require consent AND opt-in
+
+`auto_vote` consent alone does **not** trigger autonomous votes. Real CoPilot
+broadcasts require all of the following, re-checked before every single vote:
+
+1. `auto_vote` consent granted (this document's consent layer)
+2. `user_settings.copilot_enabled` not disabled (master/kill switch)
+3. `user_settings.copilot_autonomy = 1` — explicit dashboard opt-in,
+   default **off**; the API rejects enabling it without active `auto_vote`
+   consent (`403 auto_vote_consent_required`)
+4. Guardrails pass: per-vote weight cap and a VP hysteresis — the executor
+   pauses when a vote would push VP below the floor (default 80 %) and only
+   resumes once VP has recovered to the resume mark (default 83 %). There is
+   deliberately no fixed votes-per-day cap: daily volume follows from vote
+   weight × available VP (`copilotConfig`, enforced in
+   `evaluateCopilotGuardrails`)
+
+Revoking `auto_vote` or switching either toggle off stops autonomous
+broadcasts at the next run — no restart required.
 
 ## Revoke
 

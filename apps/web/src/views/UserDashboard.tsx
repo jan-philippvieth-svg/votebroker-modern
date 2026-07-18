@@ -2145,14 +2145,15 @@ function CopilotCard({ session, onTabChange, t }: {
   t: (k: TranslationKey)=>string;
 }) {
   const [enabled,    setEnabled]    = useState<boolean|null>(null);   // null = loading
+  const [autonomy,   setAutonomy]   = useState<boolean|null>(null);
   const [hasConsent, setHasConsent] = useState<boolean|null>(null);   // null = unknown
   const [saving,     setSaving]     = useState(false);
   const [saveError,  setSaveError]  = useState(false);
 
   useEffect(() => {
     fetchUserSettings(session.token)
-      .then(s => setEnabled(s.copilotEnabled))
-      .catch(() => setEnabled(true));
+      .then(s => { setEnabled(s.copilotEnabled); setAutonomy(s.copilotAutonomy); })
+      .catch(() => { setEnabled(true); setAutonomy(false); });
     getConsentState(session.token)
       .then(cs => setHasConsent(cs.active.some(c => c.type === "auto_vote" && c.status !== "revoked")))
       .catch(() => setHasConsent(null));
@@ -2169,9 +2170,46 @@ function CopilotCard({ session, onTabChange, t }: {
       .finally(() => setSaving(false));
   };
 
+  const toggleAutonomy = () => {
+    if (autonomy === null || saving) return;
+    const next = !autonomy;
+    // Enabling means real broadcasts with real VP — always confirm explicitly.
+    if (next && !window.confirm(t("copilotAutonomyConfirm"))) return;
+    setAutonomy(next);
+    setSaving(true); setSaveError(false);
+    updateUserSettings(session.token, { copilotAutonomy: next })
+      .then(s => setAutonomy(s.copilotAutonomy))
+      .catch(() => { setAutonomy(!next); setSaveError(true); })
+      .finally(() => setSaving(false));
+  };
+
   const loading = enabled === null;
   const on      = enabled === true;
+  const auto    = autonomy === true;
   const accent  = on ? C.info : C.faint;
+
+  const switchStyle = (checked: boolean, small = false): React.CSSProperties => ({
+    background: checked ? C.info : C.inner2,
+    border: `1px solid ${checked ? C.info : C.border2}`,
+    borderRadius: "999px",
+    cursor: loading || saving ? "wait" : "pointer",
+    flexShrink: 0,
+    height: small ? "22px" : "28px",
+    padding: "2px",
+    position: "relative",
+    transition: "background 0.15s ease",
+    width: small ? "42px" : "52px",
+  });
+  const knobStyle = (checked: boolean, small = false): React.CSSProperties => ({
+    background: "#fff",
+    borderRadius: "50%",
+    boxShadow: "0 1px 3px rgba(17,37,45,0.25)",
+    display: "block",
+    height: small ? "16px" : "22px",
+    transform: checked ? `translateX(${small ? 20 : 24}px)` : "translateX(0)",
+    transition: "transform 0.15s ease",
+    width: small ? "16px" : "22px",
+  });
 
   return (
     <div style={{ ...card, display:"flex", alignItems:"center", gap:"1rem", padding:"1.1rem 1.5rem" }}>
@@ -2182,15 +2220,38 @@ function CopilotCard({ session, onTabChange, t }: {
           <span style={{ color:accent, fontSize:"0.78rem", fontWeight:700 }}>
             {loading ? "…" : on ? t("copilotStatusOn") : t("copilotStatusOff")}
           </span>
-          {on && (
+          {on && !auto && (
             <span style={{ background:C.warn+"18", border:`1px solid ${C.warn}45`, borderRadius:"6px", color:C.warn, fontSize:"0.66rem", fontWeight:700, padding:"0.12rem 0.5rem" }}>
               {t("copilotBadgeShadow")}
             </span>
           )}
+          {on && auto && (
+            <span style={{ background:C.info+"18", border:`1px solid ${C.info}45`, borderRadius:"6px", color:C.info, fontSize:"0.66rem", fontWeight:700, padding:"0.12rem 0.5rem" }}>
+              {t("copilotBadgeAuto")}
+            </span>
+          )}
         </div>
         <p style={{ color:C.muted, fontSize:"0.8rem", lineHeight:1.45, margin:"0.3rem 0 0" }}>
-          {loading ? "" : on ? t("copilotOnHint") : t("copilotOffHint")}
+          {loading ? "" : !on ? t("copilotOffHint") : auto ? t("copilotAutoHint") : t("copilotOnHint")}
         </p>
+        {on && (
+          <div style={{ alignItems:"center", display:"flex", gap:"0.6rem", marginTop:"0.6rem" }}>
+            <button
+              type="button"
+              onClick={toggleAutonomy}
+              disabled={loading || saving}
+              aria-checked={auto}
+              role="switch"
+              aria-label={t("copilotAutonomyLabel")}
+              style={switchStyle(auto, true)}
+            >
+              <span style={knobStyle(auto, true)}/>
+            </button>
+            <span style={{ color:auto ? C.info : C.muted, fontSize:"0.78rem", fontWeight:auto ? 700 : 500 }}>
+              {t("copilotAutonomyLabel")}
+            </span>
+          </div>
+        )}
         {saveError && (
           <p style={{ color:C.err, fontSize:"0.75rem", margin:"0.3rem 0 0" }}>{t("copilotSaveError")}</p>
         )}
@@ -2203,7 +2264,7 @@ function CopilotCard({ session, onTabChange, t }: {
           </p>
         )}
       </div>
-      {/* Toggle switch */}
+      {/* Master toggle */}
       <button
         type="button"
         onClick={toggle}
@@ -2211,29 +2272,9 @@ function CopilotCard({ session, onTabChange, t }: {
         aria-checked={on}
         role="switch"
         aria-label={t("copilotTitle")}
-        style={{
-          background: on ? C.info : C.inner2,
-          border: `1px solid ${on ? C.info : C.border2}`,
-          borderRadius: "999px",
-          cursor: loading || saving ? "wait" : "pointer",
-          flexShrink: 0,
-          height: "28px",
-          padding: "2px",
-          position: "relative",
-          transition: "background 0.15s ease",
-          width: "52px",
-        }}
+        style={switchStyle(on)}
       >
-        <span style={{
-          background: "#fff",
-          borderRadius: "50%",
-          boxShadow: "0 1px 3px rgba(17,37,45,0.25)",
-          display: "block",
-          height: "22px",
-          transform: on ? "translateX(24px)" : "translateX(0)",
-          transition: "transform 0.15s ease",
-          width: "22px",
-        }}/>
+        <span style={knobStyle(on)}/>
       </button>
     </div>
   );

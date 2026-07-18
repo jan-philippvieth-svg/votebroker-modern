@@ -9,6 +9,7 @@ import { getGrowthData } from "./growthService.js";
 import { getDb } from "../db/index.js";
 import { operatorConfig } from "../config.js";
 import { getUserSettings, saveUserSettings, isValidTimezone, isValidCurationModel } from "../settings/settingsStore.js";
+import { hasConsent } from "../consent/consentStore.js";
 import { utcOffsetMinutes } from "../utils/timezone.js";
 import { getPostCacheMetrics } from "../chain/postCache.js";
 import { createRateLimiter } from "../middleware/rateLimit.js";
@@ -1076,10 +1077,19 @@ export function registerUserSettingsRoutes(app: FastifyInstance): void {
     if (body.copilotEnabled !== undefined && typeof body.copilotEnabled !== "boolean") {
       return reply.code(400).send({ error: "invalid_copilot_enabled", message: "copilotEnabled muss boolean sein" });
     }
+    if (body.copilotAutonomy !== undefined && typeof body.copilotAutonomy !== "boolean") {
+      return reply.code(400).send({ error: "invalid_copilot_autonomy", message: "copilotAutonomy muss boolean sein" });
+    }
+    // Autonomy (real broadcasts) additionally requires the auto_vote consent —
+    // the toggle alone must never be able to outrun the consent model.
+    if (body.copilotAutonomy === true && !hasConsent(session.user.username, "auto_vote")) {
+      return reply.code(403).send({ error: "auto_vote_consent_required", message: "Autonomes Voten erfordert die Auto-Vote-Freigabe (Einstellungen)." });
+    }
     return saveUserSettings(session.user.username, {
-      timezone:       typeof body.timezone === "string" ? body.timezone : undefined,
-      curationModel:  isValidCurationModel(body.curationModel) ? body.curationModel : undefined,
-      copilotEnabled: typeof body.copilotEnabled === "boolean" ? body.copilotEnabled : undefined,
+      timezone:        typeof body.timezone === "string" ? body.timezone : undefined,
+      curationModel:   isValidCurationModel(body.curationModel) ? body.curationModel : undefined,
+      copilotEnabled:  typeof body.copilotEnabled === "boolean" ? body.copilotEnabled : undefined,
+      copilotAutonomy: typeof body.copilotAutonomy === "boolean" ? body.copilotAutonomy : undefined,
     });
   });
 }

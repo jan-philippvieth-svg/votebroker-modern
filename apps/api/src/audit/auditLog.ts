@@ -13,7 +13,7 @@ export type AuditEventType =
   | "fee_post_failed";
 
 // Where a vote was initiated. NULL/undefined on historical rows = unknown.
-export type VoteSource = "vote_plan" | "opportunities" | "manual";
+export type VoteSource = "vote_plan" | "opportunities" | "manual" | "copilot";
 
 export interface AuditEvent {
   id: string;

@@ -2423,6 +2423,18 @@ function ResearchLabSection({ session }: { session: AuthSession }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
 
+      {/* A3: operativer Modellstatus — welches Modell entscheidet im CoPilot */}
+      <div style={{
+        alignItems: "center", background: C.info + "12", border: `1px solid ${C.info}40`,
+        borderRadius: "10px", display: "flex", gap: "0.6rem", padding: "0.6rem 0.9rem",
+      }}>
+        <span style={{ background: C.info, borderRadius: "6px", color: "#fff", fontSize: "0.66rem", fontWeight: 700, padding: "0.15rem 0.5rem" }}>v4</span>
+        <p style={{ color: C.text, fontSize: "0.8rem", margin: 0 }}>
+          <strong>v4 ist Entscheidungsmodell des CoPilot seit 2026-07-17</strong> (ADR-008).
+          v3 läuft als Referenz weiter, v5 bleibt Shadow — alle Verdicts landen weiterhin in der Modell-Arena.
+        </p>
+      </div>
+
       {/* Hero-KPIs — der Zustand der Forschungsplattform auf einen Blick */}
       <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
         <KpiCard label="Resolved Outcomes" value={res.resolved.toLocaleString("de-DE")} color={C.ok}
