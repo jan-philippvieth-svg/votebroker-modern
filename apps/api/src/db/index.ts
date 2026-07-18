@@ -581,6 +581,11 @@ function runMigrations(db: Database): void {
     // dashboard mark manual votes (e.g. from the Opportunities tab) in today's runs.
     // NULL on historical rows = source unknown (no badge shown).
     const aeCols = (db.prepare("PRAGMA table_info(audit_events)").all() as Array<{name:string}>).map(c=>c.name);
+    // audit_events: which copilot rule produced the vote (NULL = quality vote).
+    // Currently only 'inflow_snipe' — lets the dashboard badge snipe votes.
+    if (aeCols.length > 0 && !aeCols.includes("rule_type")) {
+      db.exec("ALTER TABLE audit_events ADD COLUMN rule_type TEXT");
+    }
     if (aeCols.length > 0 && !aeCols.includes("vote_source")) {
       db.exec("ALTER TABLE audit_events ADD COLUMN vote_source TEXT");
     }
@@ -764,6 +769,65 @@ function runMigrations(db: Database): void {
     db.exec(`
       CREATE INDEX IF NOT EXISTS idx_shadow_outcome_status ON vb_copilot_shadow_runs(outcome_status)
         WHERE author IS NOT NULL AND permlink IS NOT NULL
+    `);
+
+    // ── inflow_snipe (Phase 2, shadow-first) ─────────────────────────────────
+    // Watchlist + live-refreshed per-author stats. An author is only sniped
+    // while snipeable=1 — the weekly refresher recomputes hit_rate/min_delay
+    // from the last ~20 posts and downgrades when the pattern degrades
+    // (hit rate < 80 % or an inflow vote observed < 6 min after the post).
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS vb_inflow_snipe_authors (
+        author                 TEXT PRIMARY KEY,
+        enabled                INTEGER NOT NULL DEFAULT 1,
+        weight_bps             INTEGER NOT NULL DEFAULT 10000, -- inflow return does not scale with pGood
+        inflow_voter           TEXT,             -- the account whose follow-up vote we front-run
+        snipeable              INTEGER NOT NULL DEFAULT 1,
+        hit_rate               REAL,             -- share of recent posts that got the inflow vote
+        min_delay_min          REAL,             -- fastest observed post→inflow-vote delay
+        median_delay_min       REAL,
+        inflow_weight_pct      REAL,             -- observed weight of the inflow vote
+        expected_inflow_share  REAL,             -- inflow vote's median rshares share of the post
+        posts_analyzed         INTEGER,
+        refreshed_at           TEXT,
+        note                   TEXT
+      );
+    `);
+    // One row per detected post of a watchlist author: the snipe timeline
+    // (detected → scheduled → fired/skipped) plus the later-resolved question
+    // "did we beat the inflow vote?" and the payout-cycle comparison.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS vb_inflow_snipe_events (
+        id               TEXT PRIMARY KEY,
+        username         TEXT NOT NULL,     -- voter (allowlist)
+        author           TEXT NOT NULL,
+        permlink         TEXT NOT NULL,
+        post_created_at  TEXT NOT NULL,
+        detected_at      TEXT NOT NULL,
+        scheduled_for    TEXT NOT NULL,     -- max(auction_end, min_delay − margin) after creation
+        mode             TEXT NOT NULL,     -- 'shadow' | 'live'
+        weight_bps       INTEGER NOT NULL,
+        status           TEXT NOT NULL,     -- scheduled | shadow_logged | broadcast | blocked | skip_too_late | skip_already_voted | failed
+        fired_at         TEXT,
+        shadow_row_id    TEXT,              -- vb_copilot_shadow_runs.id (live mode)
+        detail           TEXT,
+        inflow_vote_at   TEXT,              -- resolved later from active_votes
+        inflow_delay_min REAL,
+        beat_inflow      INTEGER,           -- 1 = our (would-be) vote time was before the inflow vote
+        cf_curation_sp   REAL,              -- counterfactual curation after payout (shadow validation)
+        cf_computed_at   TEXT,
+        UNIQUE (username, author, permlink)
+      );
+      CREATE INDEX IF NOT EXISTS idx_snipe_events_status ON vb_inflow_snipe_events(status, scheduled_for);
+    `);
+    // Seed: realrobinhood/steemchiller (Phase-1-Analyse 2026-07-18, 20 Posts).
+    db.exec(`
+      INSERT OR IGNORE INTO vb_inflow_snipe_authors
+        (author, enabled, weight_bps, inflow_voter, snipeable, hit_rate, min_delay_min,
+         median_delay_min, inflow_weight_pct, expected_inflow_share, posts_analyzed, refreshed_at, note)
+      VALUES
+        ('realrobinhood', 1, 10000, 'steemchiller', 1, 1.0, 8.7, 437.9, 100.0, 0.271, 20,
+         '2026-07-18T00:00:00.000Z', 'Seed aus Phase-1-Analyse (DevLog 2026-07-18 Nachtrag 3)');
     `);
 
     // VP time-series for autopilot modeling — sampled every 15 min

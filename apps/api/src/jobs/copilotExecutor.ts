@@ -33,7 +33,7 @@ import { getDb } from "../db/index.js";
 import { copilotConfig, broadcastConfig } from "../config.js";
 import { getUserSettings } from "../settings/settingsStore.js";
 import { hasConsent } from "../consent/consentStore.js";
-import { writeAuditEvent } from "../audit/auditLog.js";
+import { writeAuditEvent, type VoteRuleType } from "../audit/auditLog.js";
 import { vpCostBps } from "../curation/budgetMath.js";
 import {
   createSteemClient, getPostingAuthority, broadcastServerSideVote, evaluateVoteBroadcastPolicy,
@@ -50,9 +50,10 @@ export interface CopilotCandidate {
   permlink:    string;
   weightBps:   number;         // strategy weight (optimizer base)
   category:    string | null;
-  pinned:      boolean;        // immer_voten: vote exactly as configured — no optimizer, no clamp
+  pinned:      boolean;        // immer_voten/inflow_snipe: vote exactly as configured — no optimizer, no clamp
   v4PGood:     number | null;  // v4 quality on this candidate (drives relative strength)
   v4Threshold: number | null;
+  ruleType?:   VoteRuleType;   // special rule engine that produced this candidate (tagged in every audit row)
 }
 
 /**
@@ -232,7 +233,7 @@ export async function executeCopilotVotes(params: {
       writeAuditEvent({
         type: "vote_broadcast_blocked", username: params.username,
         author: cand.author, permlink: cand.permlink, weightBps: requestedWeightBps,
-        voteSource: "copilot", detail: `copilot guardrail: ${gate.reason} | ${runTag}`,
+        voteSource: "copilot", ruleType: cand.ruleType, detail: `copilot guardrail: ${gate.reason} | ${runTag}`,
       });
       // Floor breached → enter cooldown; every further vote this run is
       // blocked too (vp_cooldown) until VP recovers to the resume mark.
@@ -258,7 +259,7 @@ export async function executeCopilotVotes(params: {
       writeAuditEvent({
         type: "vote_broadcast_blocked", username: params.username,
         author: cand.author, permlink: cand.permlink, weightBps: gate.weightBps,
-        voteSource: "copilot", detail: `copilot policy: ${policy.reason} | ${runTag}`,
+        voteSource: "copilot", ruleType: cand.ruleType, detail: `copilot policy: ${policy.reason} | ${runTag}`,
       });
       // Authority/WIF problems are systemic — every further candidate hits them too.
       if (policy.reason === "missing_posting_authority" || policy.reason === "missing_posting_wif") break;
@@ -268,7 +269,7 @@ export async function executeCopilotVotes(params: {
     writeAuditEvent({
       type: "vote_broadcast_attempt", username: params.username,
       author: cand.author, permlink: cand.permlink, weightBps: gate.weightBps,
-      voteSource: "copilot",
+      voteSource: "copilot", ruleType: cand.ruleType,
       detail: `copilot autonomous broadcast | ${runTag} vp=${vpBps} base=${cand.weightBps}`
         + (cand.pinned ? " pinned" : ` pGood=${cand.v4PGood?.toFixed(3) ?? "n/a"}`),
     });
@@ -284,7 +285,7 @@ export async function executeCopilotVotes(params: {
       writeAuditEvent({
         type: "vote_broadcast_success", username: params.username,
         author: cand.author, permlink: cand.permlink, weightBps: gate.weightBps,
-        transactionId: result.transactionId, voteSource: "copilot",
+        transactionId: result.transactionId, voteSource: "copilot", ruleType: cand.ruleType,
         detail: `copilot broadcast accepted | ${runTag} txId=${result.transactionId}`,
       });
       // Outcomes pipeline (fire and forget, mirrors routes.ts)
@@ -307,7 +308,7 @@ export async function executeCopilotVotes(params: {
       writeAuditEvent({
         type: "vote_broadcast_blocked", username: params.username,
         author: cand.author, permlink: cand.permlink, weightBps: gate.weightBps,
-        voteSource: "copilot", detail: `copilot chain rejection: ${msg.slice(0, 300)} | ${runTag}`,
+        voteSource: "copilot", ruleType: cand.ruleType, detail: `copilot chain rejection: ${msg.slice(0, 300)} | ${runTag}`,
       });
       log.warn(`[CoPilotExec] ${params.username}: chain rejected @${cand.author}/${cand.permlink} — ${msg}`);
     }

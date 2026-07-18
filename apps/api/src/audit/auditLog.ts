@@ -15,6 +15,11 @@ export type AuditEventType =
 // Where a vote was initiated. NULL/undefined on historical rows = unknown.
 export type VoteSource = "vote_plan" | "opportunities" | "manual" | "copilot";
 
+// Which copilot rule produced the vote. NULL = regular quality vote — only
+// special rule engines (inflow_snipe, …) tag their rows so the dashboard can
+// distinguish them from v4-scored votes.
+export type VoteRuleType = "inflow_snipe";
+
 export interface AuditEvent {
   id: string;
   type: AuditEventType;
@@ -25,6 +30,7 @@ export interface AuditEvent {
   detail: string;
   transactionId?: string;
   voteSource?: VoteSource;
+  ruleType?: VoteRuleType;
   createdAt: string;
 }
 
@@ -38,6 +44,7 @@ type AuditRow = {
   detail: string | null;
   transaction_id: string | null;
   vote_source: VoteSource | null;
+  rule_type: VoteRuleType | null;
   created_at: string;
 };
 
@@ -52,6 +59,7 @@ function rowToEvent(row: AuditRow): AuditEvent {
     detail: row.detail ?? "",
     transactionId: row.transaction_id ?? undefined,
     voteSource: row.vote_source ?? undefined,
+    ruleType: row.rule_type ?? undefined,
     createdAt: row.created_at
   };
 }
@@ -61,9 +69,9 @@ export function writeAuditEvent(event: Omit<AuditEvent, "id" | "createdAt">): Au
   const createdAt = new Date().toISOString();
 
   getDb().prepare(`
-    INSERT INTO audit_events (id, type, username, author, permlink, weight_bps, detail, transaction_id, vote_source, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(id, event.type, event.username, event.author, event.permlink, event.weightBps, event.detail, event.transactionId ?? null, event.voteSource ?? null, createdAt);
+    INSERT INTO audit_events (id, type, username, author, permlink, weight_bps, detail, transaction_id, vote_source, rule_type, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, event.type, event.username, event.author, event.permlink, event.weightBps, event.detail, event.transactionId ?? null, event.voteSource ?? null, event.ruleType ?? null, createdAt);
 
   return { ...event, id, createdAt };
 }

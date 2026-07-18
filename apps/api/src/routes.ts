@@ -1047,12 +1047,13 @@ export function registerTodayVotesRoute(app: FastifyInstance): void {
       author: string; permlink: string; weight_bps: number;
       transaction_id: string; created_at: string;
       vote_source: string | null;
+      rule_type: string | null;
       vp_before_bps: number | null; vp_after_bps: number | null;
     };
     const rows = db.prepare(`
       SELECT
         a.author, a.permlink, a.weight_bps, a.transaction_id, a.created_at,
-        a.vote_source,
+        a.vote_source, a.rule_type,
         o.vp_before_vote_bps AS vp_before_bps,
         o.vp_after_vote_bps  AS vp_after_bps
       FROM audit_events a
@@ -1108,7 +1109,8 @@ export function registerTodayVotesRoute(app: FastifyInstance): void {
         weightBps:     v.weight_bps ?? 0,
         transactionId: v.transaction_id,
         votedAt:       v.created_at,
-        source:        v.vote_source ?? null,  // 'vote_plan' | 'opportunities' | 'manual' | null (historisch)
+        source:        v.vote_source ?? null,  // 'vote_plan' | 'opportunities' | 'manual' | 'copilot' | null (historisch)
+        ruleType:      v.rule_type ?? null,    // 'inflow_snipe' | null (regulärer Qualitäts-Vote)
         vpBeforeBps:   v.vp_before_bps ?? null,
         vpAfterBps:    v.vp_after_bps  ?? null,
       })),

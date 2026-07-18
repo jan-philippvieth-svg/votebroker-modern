@@ -90,7 +90,7 @@ interface VpContext {
   voteUsd:     number;   // value of a 100% vote in USD
 }
 
-function getVpContext(username: string): VpContext | null {
+export function getVpContext(username: string): VpContext | null {
   const db = getDb();
 
   // Latest sampled VP snapshot

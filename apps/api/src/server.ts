@@ -20,6 +20,7 @@ import { startWhaleEnrichment } from "./jobs/whaleEnrichment.js";
 import { startPayoutSync } from "./jobs/payoutSync.js";
 import { startSignalCompute } from "./jobs/signalCompute.js";
 import { startCopilotShadow } from "./jobs/copilotShadowJob.js";
+import { startInflowSnipe } from "./jobs/inflowSnipeJob.js";
 import { startShadowOutcomeResolver } from "./jobs/shadowOutcomeResolverJob.js";
 import { runV5Training } from "./jobs/v5Training.js";
 import { startModelComparisonReport } from "./jobs/modelComparisonReport.js";
@@ -131,6 +132,7 @@ setTimeout(() => {
   startDbMetricsSampler(log);
   startWhaleEnrichment(log);
   startCopilotShadow(log);
+  startInflowSnipe(log);   // shadow-first — broadcasts only with INFLOW_SNIPE_MODE=live
   startShadowOutcomeResolver(log);
   startGrowthSnapshotSampler(log);
   startSignalCompute(log);

@@ -1454,7 +1454,12 @@ function AllRunsPanel({ todayStats, snapshot, timezone, locale, t }: {
                         )}
                         {v.source === "copilot" && (
                           <span style={{ background:C.info+"15", color:C.info, borderRadius:"3px", fontSize:"0.62rem", fontWeight:700, padding:"0.05rem 0.3rem", marginLeft:"0.4rem" }}>
-                            CoPilot
+                            {v.ruleType === "inflow_snipe" ? "CoPilot · Snipe" : "CoPilot"}
+                          </span>
+                        )}
+                        {v.ruleType === "inflow_snipe" && v.source !== "copilot" && (
+                          <span style={{ background:C.info+"15", color:C.info, borderRadius:"3px", fontSize:"0.62rem", fontWeight:700, padding:"0.05rem 0.3rem", marginLeft:"0.4rem" }}>
+                            Snipe
                           </span>
                         )}
                       </div>

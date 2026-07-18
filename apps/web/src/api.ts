@@ -854,6 +854,7 @@ export interface TodayVote {
   author: string; permlink: string; weightBps: number;
   transactionId: string; votedAt: string;
   source: VoteSource | null;   // null = historischer Vote (Quelle unbekannt)
+  ruleType: "inflow_snipe" | null;  // Spezial-Regel des CoPilot (null = Qualitäts-Vote)
   vpBeforeBps: number | null; vpAfterBps: number | null;
 }
 

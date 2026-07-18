@@ -86,6 +86,22 @@ export const copilotConfig = {
   // NOT a draw-down to the floor. User-pinned rules (immer_voten) skip the
   // optimizer entirely and vote exactly as configured (up to 100 %).
   taperKneeBps: Number(process.env.COPILOT_TAPER_KNEE_BPS ?? 9_000),
+  // inflow_snipe (Phase 2, ADR-pending): front-run a predictable high-value
+  // follow-up vote. Shadow-first — mode stays 'shadow' until one full payout
+  // cycle confirms simulated vs. actual curation (manual go/no-go), then
+  // INFLOW_SNIPE_MODE=live. Allowlist is deliberately a hard gate.
+  snipe: {
+    mode:            (process.env.INFLOW_SNIPE_MODE === "live" ? "live" : "shadow") as "shadow" | "live",
+    allowlist:       (process.env.INFLOW_SNIPE_ALLOWLIST ?? "jan-philippvieth").split(",").map(s => s.trim()).filter(Boolean),
+    // Snipe fire time = max(auction_end + auctionBufferSec, min_delay − margin).
+    // The auction window is read from live chain config at startup — never hardcoded.
+    auctionBufferSec: Number(process.env.INFLOW_SNIPE_AUCTION_BUFFER_SEC ?? 30),
+    lateLimitSec:     Number(process.env.INFLOW_SNIPE_LATE_LIMIT_SEC     ?? 480),  // > this after post = too late (min observed inflow delay 8.7 min)
+    pollSec:          Number(process.env.INFLOW_SNIPE_POLL_SEC           ?? 30),   // detection tick (posts come from the 90s PostScanner cache)
+    refreshDays:      Number(process.env.INFLOW_SNIPE_REFRESH_DAYS       ?? 7),    // weekly stats refresh (user decision 2026-07-18)
+    minHitRate:       0.8,   // below → auto-downgrade to not snipeable
+    minDelayFloorMin: 6,     // inflow vote ever observed faster → not snipeable
+  },
 };
 
 export const broadcastConfig = {
