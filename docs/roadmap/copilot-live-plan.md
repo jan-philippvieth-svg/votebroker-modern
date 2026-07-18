@@ -1,6 +1,10 @@
 # Umsetzungsplan: v4 aus dem Shadow, CoPilot Live, v5 zuletzt
 
-*Stand: 2026-07-17 · Status: Entwurf, wartet auf Freigabe*
+*Stand: 2026-07-18 · Status: Phase A komplett, Phase B live (Executor
+broadcastet autonom für Opt-in-User). Abweichungen vom Plan: kein
+Confirm-Mode (User-Entscheidung — direkt autonom), kein festes
+Max-Votes/Tag-Limit (ersetzt durch VP-Hysterese 80 % Floor / 83 % Resume,
+siehe DevLog 2026-07-18). Offen: B3 Weight-Optimizer, B5 CoPilot-Tab.*
 
 ## Ausgangslage (verifiziert)
 
