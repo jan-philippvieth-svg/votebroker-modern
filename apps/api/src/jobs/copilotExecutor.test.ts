@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { evaluateCopilotGuardrails, type GuardrailInput } from "./copilotExecutor.js";
+import { evaluateCopilotGuardrails, computeOptimizedWeightBps, type GuardrailInput } from "./copilotExecutor.js";
 
 const CAPS = { maxWeightBps: 5_000, vpFloorBps: 8_000, vpResumeBps: 8_300 };
+const OPT_CAPS = { maxWeightBps: 5_000, vpFloorBps: 8_000, taperKneeBps: 9_000 };
 
 function input(overrides: Partial<GuardrailInput> = {}): GuardrailInput {
   return {
@@ -12,6 +13,7 @@ function input(overrides: Partial<GuardrailInput> = {}): GuardrailInput {
     vpBps:              9_500,
     inVpCooldown:       false,
     weightBps:          2_500,
+    pinned:             false,
     caps:               CAPS,
     ...overrides,
   };
@@ -86,4 +88,51 @@ test("guardrails: zero weight is rejected", () => {
   const r = evaluateCopilotGuardrails(input({ weightBps: 0 }));
   assert.equal(r.allowed, false);
   assert.match((r as { reason: string }).reason, /zero_weight/);
+});
+
+test("guardrails: pinned rule keeps its full user-configured weight (no 50 % clamp)", () => {
+  const r = evaluateCopilotGuardrails(input({ weightBps: 10_000, pinned: true }));
+  assert.deepEqual(r, { allowed: true, weightBps: 10_000 });
+});
+
+test("guardrails: pinned rule still respects the VP floor", () => {
+  // 10000 bps weight costs 200 bps VP: 8150 - 200 = 7950 < 8000 → blocked.
+  const r = evaluateCopilotGuardrails(input({ weightBps: 10_000, pinned: true, vpBps: 8_150 }));
+  assert.equal(r.allowed, false);
+  assert.match((r as { reason: string }).reason, /vp_floor/);
+});
+
+// ── Weight optimizer ──────────────────────────────────────────────────────────
+
+test("optimizer: top-quality candidate reaches the 50 % cap at full VP", () => {
+  // q = (0.95 − 0.5)/0.5 = 0.9 → 1000 + 4000×0.9 = 4600 at g = 1.
+  const w = computeOptimizedWeightBps({ baseWeightBps: 1_000, pGood: 0.95, threshold: 0.5, vpBps: 10_000, caps: OPT_CAPS });
+  assert.equal(w, 4_600);
+  const wMax = computeOptimizedWeightBps({ baseWeightBps: 1_000, pGood: 1, threshold: 0.5, vpBps: 10_000, caps: OPT_CAPS });
+  assert.equal(wMax, 5_000);
+});
+
+test("optimizer: barely-above-threshold candidate keeps its strategy base weight", () => {
+  const w = computeOptimizedWeightBps({ baseWeightBps: 1_500, pGood: 0.5, threshold: 0.5, vpBps: 10_000, caps: OPT_CAPS });
+  assert.equal(w, 1_500);
+});
+
+test("optimizer: generosity is full above the knee and tapers toward the floor", () => {
+  const at95 = computeOptimizedWeightBps({ baseWeightBps: 1_000, pGood: 0.95, threshold: 0.5, vpBps: 9_500, caps: OPT_CAPS });
+  assert.equal(at95, 4_600);              // g = 1 above the 90 % knee
+  const at85 = computeOptimizedWeightBps({ baseWeightBps: 1_000, pGood: 0.95, threshold: 0.5, vpBps: 8_500, caps: OPT_CAPS });
+  assert.equal(at85, 2_300);              // g = 0.5 halfway between floor and knee
+  const atFloor = computeOptimizedWeightBps({ baseWeightBps: 1_000, pGood: 0.95, threshold: 0.5, vpBps: 8_000, caps: OPT_CAPS });
+  assert.equal(atFloor, 0);               // g = 0 at the floor (hysteresis pauses anyway)
+});
+
+test("optimizer: base above the cap is capped, quality cannot lower it below the cap", () => {
+  // lieblingsautor with 75 % strategy weight: b = min(7500, 5000) = 5000 → always 5000 at g = 1.
+  const w = computeOptimizedWeightBps({ baseWeightBps: 7_500, pGood: 0.6, threshold: 0.5, vpBps: 10_000, caps: OPT_CAPS });
+  assert.equal(w, 5_000);
+});
+
+test("optimizer: missing v4 fields degrade to VP-scaled base weight", () => {
+  const w = computeOptimizedWeightBps({ baseWeightBps: 2_000, pGood: null, threshold: null, vpBps: 10_000, caps: OPT_CAPS });
+  assert.equal(w, 2_000);
 });

@@ -475,7 +475,11 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
     const rowId      = randomUUID();
     const v3Verdict  = oppResult.wouldAct ? "would_vote" as const : "skip_score" as const;
     v3VerdictById.set(rowId, v3Verdict);
-    const gatePassed = decisionModel === "v4" ? v4OnBest.wouldAct : oppResult.wouldAct;
+    // User-pinned rules (immer_voten) bypass the score gate — "always vote" is
+    // an explicit user instruction, not a model decision. All models still
+    // record their own verdicts in vb_model_predictions, so the arena stays honest.
+    const pinned     = rule.category === "immer_voten";
+    const gatePassed = pinned || (decisionModel === "v4" ? v4OnBest.wouldAct : oppResult.wouldAct);
     const gateSkipReason = decisionModel === "v4"
       ? (v4OnBest.hardSkip ?? `v4 pGood ${v4OnBest.pGood.toFixed(3)} < threshold ${v4OnBest.threshold}`)
       : (oppResult.skipReason ?? `opportunityScore ${oppResult.finalScore} < gate ${OPPORTUNITY_GATE}`);
@@ -558,6 +562,7 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
     const reasons: string[] = [];
     if (rule.selectionReasons?.length) reasons.push(...rule.selectionReasons.slice(0, 2));
     reasons.push(`Kategorie: ${rule.category} — opportunityScore ${oppResult.finalScore}`);
+    if (pinned) reasons.push("Vom Nutzer gepinnt (immer voten) — Score-Gate übersprungen, votet mit konfiguriertem Gewicht");
     if (decisionModel === "v4") {
       reasons.push(`Entscheidung v4: pGood ${(v4OnBest.pGood * 100).toFixed(0)} % ≥ Schwelle ${(v4OnBest.threshold * 100).toFixed(0)} %`);
     }
@@ -717,17 +722,29 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
   // settings, consent, caps and broadcast policy on every single vote.
   const voteCandidates = rows
     .filter(r => r.decision === "would_vote" && r.author && r.permlink && r.suggested_weight_bps)
-    .map(r => ({
-      rowId:     r.id,
-      author:    r.author!,
-      permlink:  r.permlink!,
-      weightBps: r.suggested_weight_bps!,
-      category:  r.category,
-    }));
+    .map(r => {
+      // v4 quality for the weight optimizer — pGood/threshold live in v4_components.
+      let v4PGood: number | null = null, v4Threshold: number | null = null;
+      try {
+        const comp = r.v4_components ? JSON.parse(r.v4_components) as { pGood?: number; threshold?: number } : null;
+        v4PGood     = comp?.pGood ?? null;
+        v4Threshold = comp?.threshold ?? null;
+      } catch { /* degraded: optimizer falls back to the base weight */ }
+      return {
+        rowId:     r.id,
+        author:    r.author!,
+        permlink:  r.permlink!,
+        weightBps: r.suggested_weight_bps!,
+        category:  r.category,
+        pinned:    r.category === "immer_voten",
+        v4PGood, v4Threshold,
+      };
+    });
   if (voteCandidates.length > 0) {
     try {
       await executeCopilotVotes({
         username,
+        runId,
         vpBps:            vpCtx.vpBps,
         fullPowerVoteUsd: vpCtx.voteUsd,
         candidates:       voteCandidates,

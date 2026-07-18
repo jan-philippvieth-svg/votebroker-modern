@@ -17,6 +17,11 @@
  * 3-pp recovery buffer so the executor doesn't flap right at the boundary.
  * The pause state persists across runs in user_settings.copilot_vp_cooldown.
  *
+ * Weights are set by the optimizer (computeOptimizedWeightBps): the strategy
+ * weight is only the base, v4 quality raises it toward maxWeightBps, and the
+ * VP level scales overall generosity. immer_voten rules are pinned: they skip
+ * the score gate upstream and vote exactly at their configured weight here.
+ *
  * Audit trail: vote_broadcast_attempt/success/blocked audit events with
  * voteSource "copilot" (they appear in the dashboard's today view like any
  * other vote), executed_at/executed_tx_id/executed_error on the decision row
@@ -40,11 +45,37 @@ import { getAccount } from "../mockStore.js";
 const BROADCAST_SPACING_MS = 3_500;
 
 export interface CopilotCandidate {
-  rowId:     string;         // vb_copilot_shadow_runs.id
-  author:    string;
-  permlink:  string;
-  weightBps: number;         // strategy weight (pre-cap)
-  category:  string | null;
+  rowId:       string;         // vb_copilot_shadow_runs.id
+  author:      string;
+  permlink:    string;
+  weightBps:   number;         // strategy weight (optimizer base)
+  category:    string | null;
+  pinned:      boolean;        // immer_voten: vote exactly as configured — no optimizer, no clamp
+  v4PGood:     number | null;  // v4 quality on this candidate (drives relative strength)
+  v4Threshold: number | null;
+}
+
+/**
+ * Weight optimizer (B3): v4 quality sets the relative strength, current VP the
+ * overall generosity. w = g × (b + (maxW − b) × q); see copilotConfig for the
+ * rationale. Missing v4 fields degrade to q = 0 (base weight, VP-scaled).
+ */
+export function computeOptimizedWeightBps(p: {
+  baseWeightBps: number;
+  pGood:         number | null;
+  threshold:     number | null;
+  vpBps:         number;
+  caps: { maxWeightBps: number; vpFloorBps: number; taperKneeBps: number };
+}): number {
+  const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
+  const b = Math.min(p.baseWeightBps, p.caps.maxWeightBps);
+  const q = p.pGood != null && p.threshold != null && p.threshold < 1
+    ? clamp01((p.pGood - p.threshold) / (1 - p.threshold))
+    : 0;
+  const g = p.caps.taperKneeBps > p.caps.vpFloorBps
+    ? clamp01((p.vpBps - p.caps.vpFloorBps) / (p.caps.taperKneeBps - p.caps.vpFloorBps))
+    : 1;
+  return Math.round(g * (b + (p.caps.maxWeightBps - b) * q));
 }
 
 export interface GuardrailInput {
@@ -53,7 +84,8 @@ export interface GuardrailInput {
   hasAutoVoteConsent: boolean;
   vpBps:              number;   // VP before this vote
   inVpCooldown:       boolean;  // hysteresis: floor was breached, waiting for recovery
-  weightBps:          number;   // requested weight
+  weightBps:          number;   // requested weight (optimizer output, or pinned rule weight)
+  pinned:             boolean;  // immer_voten: exempt from maxWeightBps clamp (never from the VP floor)
   caps: { maxWeightBps: number; vpFloorBps: number; vpResumeBps: number };
 }
 
@@ -71,7 +103,11 @@ export function evaluateCopilotGuardrails(g: GuardrailInput): GuardrailResult {
   if (g.inVpCooldown && g.vpBps < g.caps.vpResumeBps) {
     return { allowed: false, reason: `vp_cooldown (vp=${g.vpBps} resume=${g.caps.vpResumeBps})` };
   }
-  const weightBps = Math.min(g.weightBps, g.caps.maxWeightBps);
+  // Pinned rules carry an explicit user-configured weight — the cap is for
+  // optimizer output, not for user intent. The VP floor below applies to both.
+  const weightBps = g.pinned
+    ? Math.min(g.weightBps, 10_000)
+    : Math.min(g.weightBps, g.caps.maxWeightBps);
   if (weightBps < 1) return { allowed: false, reason: "zero_weight" };
   if (g.vpBps - vpCostBps(weightBps) < g.caps.vpFloorBps) {
     return { allowed: false, reason: `vp_floor (vp=${g.vpBps} floor=${g.caps.vpFloorBps})` };
@@ -98,12 +134,12 @@ function setVpCooldown(username: string, active: boolean): void {
   `).run(username, active ? 1 : 0);
 }
 
-function markRow(rowId: string, fields: { txId?: string; error?: string }): void {
+function markRow(rowId: string, fields: { txId?: string; error?: string; weightBps?: number }): void {
   getDb().prepare(`
     UPDATE vb_copilot_shadow_runs
-    SET executed_at = ?, executed_tx_id = ?, executed_error = ?
+    SET executed_at = ?, executed_tx_id = ?, executed_error = ?, executed_weight_bps = ?
     WHERE id = ?
-  `).run(new Date().toISOString(), fields.txId ?? null, fields.error ?? null, rowId);
+  `).run(new Date().toISOString(), fields.txId ?? null, fields.error ?? null, fields.weightBps ?? null, rowId);
 }
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
@@ -121,6 +157,7 @@ export interface ExecutionSummary {
  */
 export async function executeCopilotVotes(params: {
   username:         string;
+  runId:            string;   // shadow run id — tags every audit event and log line of this executor pass
   vpBps:            number;   // VP at evaluation time
   fullPowerVoteUsd: number;   // SP-derived estimate (implausible-quote check)
   candidates:       CopilotCandidate[];
@@ -155,14 +192,33 @@ export async function executeCopilotVotes(params: {
     log.info(`[CoPilotExec] ${params.username}: VP recovered to ${vpBps} bps (≥ ${copilotConfig.vpResumeBps}) — cooldown lifted`);
   }
 
+  // Short form matches the shadow job's own log lines ("run 92136171 — …"),
+  // so one grep correlates evaluation and execution of the same pass.
+  const runTag = `run=${params.runId.slice(0, 8)}`;
+
   for (const cand of params.candidates) {
+    // Weight optimizer — recomputed per vote against the CURRENT (declining)
+    // VP so a long run tapers itself. Pinned rules vote exactly as configured.
+    const requestedWeightBps = cand.pinned ? cand.weightBps : computeOptimizedWeightBps({
+      baseWeightBps: cand.weightBps,
+      pGood:         cand.v4PGood,
+      threshold:     cand.v4Threshold,
+      vpBps,
+      caps: {
+        maxWeightBps: copilotConfig.maxWeightBps,
+        vpFloorBps:   copilotConfig.vpFloorBps,
+        taperKneeBps: copilotConfig.taperKneeBps,
+      },
+    });
+
     const gate = evaluateCopilotGuardrails({
       copilotEnabled:     settings.copilotEnabled,
       autonomyEnabled:    settings.copilotAutonomy,
       hasAutoVoteConsent: hasConsent(params.username, "auto_vote"),
       vpBps,
       inVpCooldown:       inCooldown,
-      weightBps:          cand.weightBps,
+      weightBps:          requestedWeightBps,
+      pinned:             cand.pinned,
       caps: {
         maxWeightBps: copilotConfig.maxWeightBps,
         vpFloorBps:   copilotConfig.vpFloorBps,
@@ -175,8 +231,8 @@ export async function executeCopilotVotes(params: {
       markRow(cand.rowId, { error: `guardrail: ${gate.reason}` });
       writeAuditEvent({
         type: "vote_broadcast_blocked", username: params.username,
-        author: cand.author, permlink: cand.permlink, weightBps: cand.weightBps,
-        voteSource: "copilot", detail: `copilot guardrail: ${gate.reason}`,
+        author: cand.author, permlink: cand.permlink, weightBps: requestedWeightBps,
+        voteSource: "copilot", detail: `copilot guardrail: ${gate.reason} | ${runTag}`,
       });
       // Floor breached → enter cooldown; every further vote this run is
       // blocked too (vp_cooldown) until VP recovers to the resume mark.
@@ -202,7 +258,7 @@ export async function executeCopilotVotes(params: {
       writeAuditEvent({
         type: "vote_broadcast_blocked", username: params.username,
         author: cand.author, permlink: cand.permlink, weightBps: gate.weightBps,
-        voteSource: "copilot", detail: `copilot policy: ${policy.reason}`,
+        voteSource: "copilot", detail: `copilot policy: ${policy.reason} | ${runTag}`,
       });
       // Authority/WIF problems are systemic — every further candidate hits them too.
       if (policy.reason === "missing_posting_authority" || policy.reason === "missing_posting_wif") break;
@@ -213,7 +269,8 @@ export async function executeCopilotVotes(params: {
       type: "vote_broadcast_attempt", username: params.username,
       author: cand.author, permlink: cand.permlink, weightBps: gate.weightBps,
       voteSource: "copilot",
-      detail: `copilot autonomous broadcast | vp=${vpBps}`,
+      detail: `copilot autonomous broadcast | ${runTag} vp=${vpBps} base=${cand.weightBps}`
+        + (cand.pinned ? " pinned" : ` pGood=${cand.v4PGood?.toFixed(3) ?? "n/a"}`),
     });
 
     try {
@@ -223,12 +280,12 @@ export async function executeCopilotVotes(params: {
       });
       summary.broadcast++;
       vpBps -= vpCostBps(gate.weightBps);
-      markRow(cand.rowId, { txId: result.transactionId });
+      markRow(cand.rowId, { txId: result.transactionId, weightBps: gate.weightBps });
       writeAuditEvent({
         type: "vote_broadcast_success", username: params.username,
         author: cand.author, permlink: cand.permlink, weightBps: gate.weightBps,
         transactionId: result.transactionId, voteSource: "copilot",
-        detail: `copilot broadcast accepted | txId=${result.transactionId}`,
+        detail: `copilot broadcast accepted | ${runTag} txId=${result.transactionId}`,
       });
       // Outcomes pipeline (fire and forget, mirrors routes.ts)
       import("../chain/globalVoteOutcomes.js").then(({ recordVoteAtBroadcast }) =>
@@ -242,7 +299,7 @@ export async function executeCopilotVotes(params: {
           strategyCategory: cand.category,
         }).catch(() => {})
       ).catch(() => {});
-      log.info(`[CoPilotExec] ${params.username}: voted @${cand.author}/${cand.permlink} weight=${gate.weightBps} tx=${result.transactionId}`);
+      log.info(`[CoPilotExec] ${params.username} ${runTag}: voted @${cand.author}/${cand.permlink} weight=${gate.weightBps} (base=${cand.weightBps}${cand.pinned ? ", pinned" : ""}) tx=${result.transactionId}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       summary.failed++;
@@ -250,7 +307,7 @@ export async function executeCopilotVotes(params: {
       writeAuditEvent({
         type: "vote_broadcast_blocked", username: params.username,
         author: cand.author, permlink: cand.permlink, weightBps: gate.weightBps,
-        voteSource: "copilot", detail: `copilot chain rejection: ${msg.slice(0, 300)}`,
+        voteSource: "copilot", detail: `copilot chain rejection: ${msg.slice(0, 300)} | ${runTag}`,
       });
       log.warn(`[CoPilotExec] ${params.username}: chain rejected @${cand.author}/${cand.permlink} — ${msg}`);
     }
@@ -260,7 +317,7 @@ export async function executeCopilotVotes(params: {
 
   if (summary.broadcast + summary.blocked + summary.failed > 0) {
     log.info(
-      `[CoPilotExec] ${params.username}: ${summary.broadcast} broadcast, ` +
+      `[CoPilotExec] ${params.username} ${runTag}: ${summary.broadcast} broadcast, ` +
       `${summary.blocked} blocked, ${summary.failed} failed`
     );
   }

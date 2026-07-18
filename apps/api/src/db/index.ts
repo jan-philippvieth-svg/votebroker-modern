@@ -622,6 +622,9 @@ function runMigrations(db: Database): void {
       if (!csrCols.includes("executed_at"))    db.exec("ALTER TABLE vb_copilot_shadow_runs ADD COLUMN executed_at TEXT");
       if (!csrCols.includes("executed_tx_id")) db.exec("ALTER TABLE vb_copilot_shadow_runs ADD COLUMN executed_tx_id TEXT");
       if (!csrCols.includes("executed_error")) db.exec("ALTER TABLE vb_copilot_shadow_runs ADD COLUMN executed_error TEXT");
+      // B3 weight optimizer: the weight actually broadcast can differ from
+      // suggested_weight_bps (optimizer scales by v4 quality and VP level).
+      if (!csrCols.includes("executed_weight_bps")) db.exec("ALTER TABLE vb_copilot_shadow_runs ADD COLUMN executed_weight_bps INTEGER");
     }
     // vb_vote_outcomes provenance fields (added after initial schema)
     const outcomesCols = (db.prepare("PRAGMA table_info(vb_vote_outcomes)").all() as Array<{name:string}>).map(c=>c.name);

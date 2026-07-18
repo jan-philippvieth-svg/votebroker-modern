@@ -73,6 +73,19 @@ export const copilotConfig = {
   maxWeightBps: Number(process.env.COPILOT_MAX_WEIGHT_BPS ?? 5_000), // hard cap per vote (50 %)
   vpFloorBps:   Number(process.env.COPILOT_VP_FLOOR_BPS   ?? 8_000), // pause voting below 80 % VP
   vpResumeBps:  Number(process.env.COPILOT_VP_RESUME_BPS  ?? 8_300), // resume only at ≥ 83 % VP
+  // Weight optimizer (B3): strategy weights are calibrated for the manual
+  // vote plan and underspend VP badly when the copilot is the only voter
+  // (regen outpaces spend, VP pins at 100 %, curation yield stays tiny —
+  // and every hour spent AT 100 % wastes regen). The optimizer maps
+  // v4-quality → relative strength and VP → overall generosity:
+  //   w = g(vp) × (b + (maxWeightBps − b) × q)   with b = min(base, maxWeightBps)
+  //   q = (pGood − threshold)/(1 − threshold)     quality above the v4 gate
+  //   g = (vp − vpFloorBps)/(taperKnee − floor)   1 above the knee, 0 at floor
+  // Vote strength on Steem is ∝ weight × current VP while cost is ∝ weight
+  // only, so the healthy operating point is high VP with full regen spent —
+  // NOT a draw-down to the floor. User-pinned rules (immer_voten) skip the
+  // optimizer entirely and vote exactly as configured (up to 100 %).
+  taperKneeBps: Number(process.env.COPILOT_TAPER_KNEE_BPS ?? 9_000),
 };
 
 export const broadcastConfig = {

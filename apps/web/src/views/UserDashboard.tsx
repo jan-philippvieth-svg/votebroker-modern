@@ -1393,7 +1393,8 @@ function AllRunsPanel({ todayStats, snapshot, timezone, locale, t }: {
           );
           // Manual votes (Opportunities-Tab / direkt) — nicht aus dem Vote-Plan.
           // source === null (historische Votes vor Einführung) zählt nicht als manuell.
-          const manualCount = runVotes.filter(v => v.source === "opportunities" || v.source === "manual").length;
+          const manualCount  = runVotes.filter(v => v.source === "opportunities" || v.source === "manual").length;
+          const copilotCount = runVotes.filter(v => v.source === "copilot").length;
           return (
             <div key={i} style={{ background:C.inner, borderRadius:"10px", border:`1px solid ${expanded ? C.ok+"50" : C.border}`, overflow:"hidden" }}>
               {/* Run header — clickable */}
@@ -1421,6 +1422,11 @@ function AllRunsPanel({ todayStats, snapshot, timezone, locale, t }: {
                       {manualCount === run.voteCount ? "manuell (Opportunities)" : `${manualCount}× manuell`}
                     </span>
                   )}
+                  {copilotCount > 0 && (
+                    <span style={{ background:C.info+"15", border:`1px solid ${C.info}40`, color:C.info, borderRadius:"4px", fontSize:"0.68rem", fontWeight:700, padding:"0.08rem 0.4rem" }}>
+                      {copilotCount === run.voteCount ? "CoPilot" : `${copilotCount}× CoPilot`}
+                    </span>
+                  )}
                   <span style={{ color:C.text, fontWeight:600 }}>{run.authors.length} {t("unitAuthors")}</span>
                   {vpBeforeRun !== null && vpAfterRun !== null
                     ? <span style={{ color:C.warn, fontWeight:700 }}>{vpBeforeRun.toFixed(1)}% → {vpAfterRun.toFixed(1)}% (−{consumed.toFixed(1)}%)</span>
@@ -1444,6 +1450,11 @@ function AllRunsPanel({ todayStats, snapshot, timezone, locale, t }: {
                         {(v.source === "opportunities" || v.source === "manual") && (
                           <span style={{ background:C.purple+"15", color:C.purple, borderRadius:"3px", fontSize:"0.62rem", fontWeight:700, padding:"0.05rem 0.3rem", marginLeft:"0.4rem" }}>
                             {v.source === "opportunities" ? "Opportunities" : "manuell"}
+                          </span>
+                        )}
+                        {v.source === "copilot" && (
+                          <span style={{ background:C.info+"15", color:C.info, borderRadius:"3px", fontSize:"0.62rem", fontWeight:700, padding:"0.05rem 0.3rem", marginLeft:"0.4rem" }}>
+                            CoPilot
                           </span>
                         )}
                       </div>
