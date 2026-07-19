@@ -17,6 +17,11 @@
  * 3-pp recovery buffer so the executor doesn't flap right at the boundary.
  * The pause state persists across runs in user_settings.copilot_vp_cooldown.
  *
+ * Concentration is bounded per AUTHOR instead: a quality-scaled rolling-24h
+ * cap (computeAuthorDailyCap, copilotConfig.authorCap) keeps any single
+ * prolific author from absorbing the whole vote budget. Pinned rules are
+ * exempt — they are explicit user intent, like the weight-clamp exemption.
+ *
  * Weights are set by the optimizer (computeOptimizedWeightBps): the strategy
  * weight is only the base, v4 quality raises it toward maxWeightBps, and the
  * VP level scales overall generosity. immer_voten rules are pinned: they skip
@@ -30,7 +35,7 @@
  */
 
 import { getDb } from "../db/index.js";
-import { broadcastConfig } from "../config.js";
+import { broadcastConfig, copilotConfig } from "../config.js";
 import { getUserSettings, getEffectiveCopilotCaps } from "../settings/settingsStore.js";
 import { hasConsent } from "../consent/consentStore.js";
 import { writeAuditEvent, type VoteRuleType } from "../audit/auditLog.js";
@@ -79,6 +84,25 @@ export function computeOptimizedWeightBps(p: {
   return Math.round(g * (b + (p.caps.maxWeightBps - b) * q));
 }
 
+/**
+ * Per-author cap: how many autonomous votes this author may receive per
+ * rolling 24 h. Quality-scaled with the SAME q as the weight optimizer —
+ * minPerDay right at the v4 threshold, maxPerDay at pGood = 1, so proven
+ * authors get headroom while borderline ones stay tightly bounded. Missing
+ * v4 fields degrade to q = 0 (the conservative minimum).
+ */
+export function computeAuthorDailyCap(p: {
+  pGood:     number | null;
+  threshold: number | null;
+  caps: { minPerDay: number; maxPerDay: number };
+}): number {
+  const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
+  const q = p.pGood != null && p.threshold != null && p.threshold < 1
+    ? clamp01((p.pGood - p.threshold) / (1 - p.threshold))
+    : 0;
+  return Math.round(p.caps.minPerDay + (p.caps.maxPerDay - p.caps.minPerDay) * q);
+}
+
 export interface GuardrailInput {
   copilotEnabled:     boolean;
   autonomyEnabled:    boolean;
@@ -86,7 +110,9 @@ export interface GuardrailInput {
   vpBps:              number;   // VP before this vote
   inVpCooldown:       boolean;  // hysteresis: floor was breached, waiting for recovery
   weightBps:          number;   // requested weight (optimizer output, or pinned rule weight)
-  pinned:             boolean;  // immer_voten: exempt from maxWeightBps clamp (never from the VP floor)
+  pinned:             boolean;  // immer_voten: exempt from maxWeightBps clamp and author cap (never from the VP floor)
+  authorVotes24h:     number;   // autonomous votes already broadcast to this author in the trailing 24 h
+  authorDailyCap:     number;   // quality-scaled per-author cap (computeAuthorDailyCap)
   caps: { maxWeightBps: number; vpFloorBps: number; vpResumeBps: number };
 }
 
@@ -103,6 +129,11 @@ export function evaluateCopilotGuardrails(g: GuardrailInput): GuardrailResult {
   // recovered to the resume mark — never resume right at the floor.
   if (g.inVpCooldown && g.vpBps < g.caps.vpResumeBps) {
     return { allowed: false, reason: `vp_cooldown (vp=${g.vpBps} resume=${g.caps.vpResumeBps})` };
+  }
+  // Per-author concentration guard: quality-scaled cap on autonomous votes per
+  // author per rolling 24 h. Pinned rules are user intent and exempt.
+  if (!g.pinned && g.authorVotes24h >= g.authorDailyCap) {
+    return { allowed: false, reason: `author_daily_cap (${g.authorVotes24h}/${g.authorDailyCap})` };
   }
   // Pinned rules carry an explicit user-configured weight — the cap is for
   // optimizer output, not for user intent. The VP floor below applies to both.
@@ -189,6 +220,19 @@ export async function executeCopilotVotes(params: {
   let vpBps      = params.vpBps;
   let inCooldown = getVpCooldown(params.username);
 
+  // Per-author concentration guard: this executor's own broadcasts in the
+  // trailing 24 h (manual votes don't count — the cap bounds autonomous
+  // concentration, not user intent). Incremented in-memory as the run votes.
+  const since = new Date(Date.now() - 24 * 3_600_000).toISOString();
+  const authorVotes24h = new Map<string, number>(
+    (getDb().prepare(`
+      SELECT author, COUNT(*) AS n FROM vb_copilot_shadow_runs
+      WHERE username = ? AND executed_tx_id IS NOT NULL AND executed_at >= ? AND author IS NOT NULL
+      GROUP BY author
+    `).all(params.username, since) as { author: string; n: number }[])
+      .map(r => [r.author, r.n])
+  );
+
   // Recovery: the pause lifts only once VP is back at the resume mark.
   if (inCooldown && vpBps >= caps.vpResumeBps) {
     setVpCooldown(params.username, false);
@@ -223,6 +267,10 @@ export async function executeCopilotVotes(params: {
       inVpCooldown:       inCooldown,
       weightBps:          requestedWeightBps,
       pinned:             cand.pinned,
+      authorVotes24h:     authorVotes24h.get(cand.author) ?? 0,
+      authorDailyCap:     computeAuthorDailyCap({
+        pGood: cand.v4PGood, threshold: cand.v4Threshold, caps: copilotConfig.authorCap,
+      }),
       caps: {
         maxWeightBps: caps.maxWeightBps,
         vpFloorBps:   caps.vpFloorBps,
@@ -284,6 +332,7 @@ export async function executeCopilotVotes(params: {
       });
       summary.broadcast++;
       vpBps -= vpCostBps(gate.weightBps);
+      authorVotes24h.set(cand.author, (authorVotes24h.get(cand.author) ?? 0) + 1);
       markRow(cand.rowId, { txId: result.transactionId, weightBps: gate.weightBps });
       writeAuditEvent({
         type: "vote_broadcast_success", username: params.username,

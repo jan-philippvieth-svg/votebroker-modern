@@ -1,9 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { evaluateCopilotGuardrails, computeOptimizedWeightBps, type GuardrailInput } from "./copilotExecutor.js";
+import {
+  evaluateCopilotGuardrails, computeOptimizedWeightBps, computeAuthorDailyCap, type GuardrailInput,
+} from "./copilotExecutor.js";
 
 const CAPS = { maxWeightBps: 5_000, vpFloorBps: 8_000, vpResumeBps: 8_300 };
 const OPT_CAPS = { maxWeightBps: 5_000, vpFloorBps: 8_000, taperKneeBps: 9_000 };
+const AUTHOR_CAPS = { minPerDay: 5, maxPerDay: 15 };
 
 function input(overrides: Partial<GuardrailInput> = {}): GuardrailInput {
   return {
@@ -14,6 +17,8 @@ function input(overrides: Partial<GuardrailInput> = {}): GuardrailInput {
     inVpCooldown:       false,
     weightBps:          2_500,
     pinned:             false,
+    authorVotes24h:     0,
+    authorDailyCap:     10,
     caps:               CAPS,
     ...overrides,
   };
@@ -100,6 +105,38 @@ test("guardrails: pinned rule still respects the VP floor", () => {
   const r = evaluateCopilotGuardrails(input({ weightBps: 10_000, pinned: true, vpBps: 8_150 }));
   assert.equal(r.allowed, false);
   assert.match((r as { reason: string }).reason, /vp_floor/);
+});
+
+test("guardrails: author at their daily cap is blocked", () => {
+  const r = evaluateCopilotGuardrails(input({ authorVotes24h: 10, authorDailyCap: 10 }));
+  assert.equal(r.allowed, false);
+  assert.match((r as { reason: string }).reason, /author_daily_cap \(10\/10\)/);
+});
+
+test("guardrails: author below their daily cap passes", () => {
+  const r = evaluateCopilotGuardrails(input({ authorVotes24h: 9, authorDailyCap: 10 }));
+  assert.deepEqual(r, { allowed: true, weightBps: 2_500 });
+});
+
+test("guardrails: pinned rule ignores the author cap (user intent)", () => {
+  const r = evaluateCopilotGuardrails(input({ authorVotes24h: 10, authorDailyCap: 10, pinned: true }));
+  assert.deepEqual(r, { allowed: true, weightBps: 2_500 });
+});
+
+// ── Per-author daily cap ──────────────────────────────────────────────────────
+
+test("author cap: scales linearly from min at the threshold to max at pGood = 1", () => {
+  const atThreshold = computeAuthorDailyCap({ pGood: 0.5, threshold: 0.5, caps: AUTHOR_CAPS });
+  assert.equal(atThreshold, 5);
+  const strong = computeAuthorDailyCap({ pGood: 0.89, threshold: 0.5, caps: AUTHOR_CAPS });
+  assert.equal(strong, 13);              // q = 0.78 → 5 + 10×0.78 = 12.8 → 13
+  const perfect = computeAuthorDailyCap({ pGood: 1, threshold: 0.5, caps: AUTHOR_CAPS });
+  assert.equal(perfect, 15);
+});
+
+test("author cap: missing v4 fields degrade to the conservative minimum", () => {
+  const cap = computeAuthorDailyCap({ pGood: null, threshold: null, caps: AUTHOR_CAPS });
+  assert.equal(cap, 5);
 });
 
 // ── Weight optimizer ──────────────────────────────────────────────────────────

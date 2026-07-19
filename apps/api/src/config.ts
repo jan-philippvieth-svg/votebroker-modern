@@ -86,6 +86,19 @@ export const copilotConfig = {
   // NOT a draw-down to the floor. User-pinned rules (immer_voten) skip the
   // optimizer entirely and vote exactly as configured (up to 100 %).
   taperKneeBps: Number(process.env.COPILOT_TAPER_KNEE_BPS ?? 9_000),
+  // Per-author concentration guard (2026-07-19). The old flat 10-votes/day cap
+  // (removed 2026-07-18) throttled everything including the best authors; since
+  // then nothing stops the executor from pouring votes onto one prolific poster
+  // (posting farms publish every 30 min and would win by volume alone). The cap
+  // is therefore per AUTHOR and quality-scaled: a candidate's v4 quality q (same
+  // normalization as the weight optimizer) maps linearly from minPerDay at the
+  // threshold to maxPerDay at pGood = 1. Rolling 24 h window (no timezone, no
+  // midnight burst); pinned rules (immer_voten/inflow_snipe) are user intent
+  // and exempt, exactly like the maxWeightBps clamp.
+  authorCap: {
+    minPerDay: Number(process.env.COPILOT_AUTHOR_CAP_MIN_PER_DAY ?? 5),
+    maxPerDay: Number(process.env.COPILOT_AUTHOR_CAP_MAX_PER_DAY ?? 15),
+  },
   // inflow_snipe (Phase 2, ADR-pending): front-run a predictable high-value
   // follow-up vote. Shadow-first — mode stays 'shadow' until one full payout
   // cycle confirms simulated vs. actual curation (manual go/no-go), then
