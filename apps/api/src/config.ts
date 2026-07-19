@@ -70,7 +70,7 @@ export const copilotConfig = {
   // day follows from weight × available VP. The VP floor + resume threshold
   // form a hysteresis (pause below the floor, resume only after recovering to
   // the resume mark) so the executor doesn't flap right at the boundary.
-  maxWeightBps: Number(process.env.COPILOT_MAX_WEIGHT_BPS ?? 5_000), // hard cap per vote (50 %)
+  maxWeightBps: Number(process.env.COPILOT_MAX_WEIGHT_BPS ?? 7_500), // hard cap per vote (75 %, raised from 50 % on 2026-07-19)
   vpFloorBps:   Number(process.env.COPILOT_VP_FLOOR_BPS   ?? 8_000), // pause voting below 80 % VP
   vpResumeBps:  Number(process.env.COPILOT_VP_RESUME_BPS  ?? 8_300), // resume only at ≥ 83 % VP
   // Weight optimizer (B3): strategy weights are calibrated for the manual

@@ -138,8 +138,8 @@ const translations = {
     copilotSaveError:    "Speichern fehlgeschlagen — bitte erneut versuchen.",
     copilotAutonomyLabel:   "Autonomes Voten",
     copilotBadgeAuto:       "Votet autonom",
-    copilotAutoHint:        "Der CoPilot votet selbstständig innerhalb deiner Strategie: Die Vote-Stärke richtet sich nach der Qualität des Beitrags (bis 50 %) und deiner verfügbaren Voting Power — unter 80 % pausiert er, bis sie sich auf 83 % erholt hat. Jeder Vote erscheint in deinen Tages-Statistiken und im Protokoll.",
-    copilotAutonomyConfirm: "Der CoPilot votet dann selbstständig mit deiner echten Voting Power — die Stärke richtet sich nach Beitragsqualität (bis 50 % pro Vote) und verfügbarer VP; unter 80 % VP pausiert er, bis sie sich auf 83 % erholt hat. Jetzt aktivieren?",
+    copilotAutoHint:        "Der CoPilot votet selbstständig innerhalb deiner Strategie: Die Vote-Stärke richtet sich nach der Qualität des Beitrags (bis 75 %) und deiner verfügbaren Voting Power — unter 80 % pausiert er, bis sie sich auf 83 % erholt hat. Jeder Vote erscheint in deinen Tages-Statistiken und im Protokoll.",
+    copilotAutonomyConfirm: "Der CoPilot votet dann selbstständig mit deiner echten Voting Power — die Stärke richtet sich nach Beitragsqualität (bis 75 % pro Vote) und verfügbarer VP; unter 80 % VP pausiert er, bis sie sich auf 83 % erholt hat. Jetzt aktivieren?",
     copilotAutonomyConsent: "Autonomes Voten erfordert die Auto-Vote-Freigabe in den Einstellungen.",
 
     // ── Dashboard — Empty states ──────────────────────────────────────────────
@@ -986,8 +986,8 @@ const translations = {
     copilotSaveError:    "Saving failed — please try again.",
     copilotAutonomyLabel:   "Autonomous voting",
     copilotBadgeAuto:       "Votes autonomously",
-    copilotAutoHint:        "The CoPilot votes on its own within your strategy: vote strength follows the post's quality (up to 50 %) and your available voting power — below 80 % it pauses until VP recovers to 83 %. Every vote shows up in your daily stats and the audit log.",
-    copilotAutonomyConfirm: "The CoPilot will then vote on its own with your real voting power — strength follows post quality (up to 50 % per vote) and available VP; below 80 % VP it pauses until VP recovers to 83 %. Enable now?",
+    copilotAutoHint:        "The CoPilot votes on its own within your strategy: vote strength follows the post's quality (up to 75 %) and your available voting power — below 80 % it pauses until VP recovers to 83 %. Every vote shows up in your daily stats and the audit log.",
+    copilotAutonomyConfirm: "The CoPilot will then vote on its own with your real voting power — strength follows post quality (up to 75 % per vote) and available VP; below 80 % VP it pauses until VP recovers to 83 %. Enable now?",
     copilotAutonomyConsent: "Autonomous voting requires the auto-vote permission in Settings.",
 
     // ── Dashboard — Empty states ──────────────────────────────────────────────
