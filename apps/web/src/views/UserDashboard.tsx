@@ -2157,7 +2157,7 @@ function makeFmt(timezone: string, locale: string) {
 
 function CopilotCard({ session, onTabChange, t }: {
   session: AuthSession;
-  onTabChange: (tab:"dna"|"dashboard"|"community"|"billing")=>void;
+  onTabChange: (tab:"dna"|"dashboard"|"copilot"|"community"|"billing")=>void;
   t: (k: TranslationKey)=>string;
 }) {
   const [enabled,    setEnabled]    = useState<boolean|null>(null);   // null = loading
@@ -2249,6 +2249,14 @@ function CopilotCard({ session, onTabChange, t }: {
         </div>
         <p style={{ color:C.muted, fontSize:"0.8rem", lineHeight:1.45, margin:"0.3rem 0 0" }}>
           {loading ? "" : !on ? t("copilotOffHint") : auto ? t("copilotAutoHint") : t("copilotOnHint")}
+          {!loading && on && (
+            <>{" "}
+              <button type="button" onClick={()=>onTabChange("copilot")}
+                style={{ background:"none", border:"none", color:C.info, cursor:"pointer", fontSize:"0.8rem", fontWeight:700, padding:0, textDecoration:"underline" }}>
+                {t("cptOpenTab")}
+              </button>
+            </>
+          )}
         </p>
         {on && (
           <div style={{ alignItems:"center", display:"flex", gap:"0.6rem", marginTop:"0.6rem" }}>
@@ -2307,7 +2315,7 @@ export function UserDashboard(props: {
   curationProfile: CurationProfile|null;
   recentVotes: RecentVote[];
   voteExecutionCount?: number;   // uncapped counter — increments per vote for reliable refresh
-  onTabChange:(tab:"dna"|"dashboard"|"community"|"billing")=>void;
+  onTabChange:(tab:"dna"|"dashboard"|"copilot"|"community"|"billing")=>void;
   onGenerateVotes:()=>void; onLoadOpportunities:()=>void; onRefreshSnapshot?:()=>void;
 }) {
   const t=createTranslator(props.locale);

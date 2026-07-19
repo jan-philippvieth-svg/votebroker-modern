@@ -7,8 +7,12 @@ import { fetchRecentPostsWithVotes, fetchRecentPostsDebug, type PostOpportunity 
 import { getSession } from "../auth/sessionStore.js";
 import { getGrowthData } from "./growthService.js";
 import { getDb } from "../db/index.js";
-import { operatorConfig } from "../config.js";
-import { getUserSettings, saveUserSettings, isValidTimezone, isValidCurationModel } from "../settings/settingsStore.js";
+import { operatorConfig, copilotConfig } from "../config.js";
+import {
+  getUserSettings, saveUserSettings, isValidTimezone, isValidCurationModel,
+  isValidCopilotMaxWeightBps, isValidCopilotVpFloorBps, getEffectiveCopilotCaps,
+  COPILOT_MIN_USER_WEIGHT_BPS, COPILOT_MAX_USER_FLOOR_BPS,
+} from "../settings/settingsStore.js";
 import { hasConsent } from "../consent/consentStore.js";
 import { utcOffsetMinutes } from "../utils/timezone.js";
 import { getPostCacheMetrics } from "../chain/postCache.js";
@@ -1085,11 +1089,139 @@ export function registerUserSettingsRoutes(app: FastifyInstance): void {
     if (body.copilotAutonomy === true && !hasConsent(session.user.username, "auto_vote")) {
       return reply.code(403).send({ error: "auto_vote_consent_required", message: "Autonomes Voten erfordert die Auto-Vote-Freigabe (Einstellungen)." });
     }
+    // Per-user caps (B5): null resets to the platform default; numbers may only
+    // tighten the platform frame (weight ≤ global cap, floor ≥ global floor).
+    if (body.copilotMaxWeightBps !== undefined && body.copilotMaxWeightBps !== null
+        && !isValidCopilotMaxWeightBps(body.copilotMaxWeightBps)) {
+      return reply.code(400).send({ error: "invalid_copilot_max_weight", message: `Max-Gewicht muss zwischen ${COPILOT_MIN_USER_WEIGHT_BPS} und ${copilotConfig.maxWeightBps} bps liegen` });
+    }
+    if (body.copilotVpFloorBps !== undefined && body.copilotVpFloorBps !== null
+        && !isValidCopilotVpFloorBps(body.copilotVpFloorBps)) {
+      return reply.code(400).send({ error: "invalid_copilot_vp_floor", message: `VP-Floor muss zwischen ${copilotConfig.vpFloorBps} und ${COPILOT_MAX_USER_FLOOR_BPS} bps liegen` });
+    }
     return saveUserSettings(session.user.username, {
       timezone:        typeof body.timezone === "string" ? body.timezone : undefined,
       curationModel:   isValidCurationModel(body.curationModel) ? body.curationModel : undefined,
       copilotEnabled:  typeof body.copilotEnabled === "boolean" ? body.copilotEnabled : undefined,
       copilotAutonomy: typeof body.copilotAutonomy === "boolean" ? body.copilotAutonomy : undefined,
+      copilotMaxWeightBps: body.copilotMaxWeightBps === null || typeof body.copilotMaxWeightBps === "number"
+        ? body.copilotMaxWeightBps as number | null : undefined,
+      copilotVpFloorBps:   body.copilotVpFloorBps === null || typeof body.copilotVpFloorBps === "number"
+        ? body.copilotVpFloorBps as number | null : undefined,
     });
   });
+}
+
+// ── CoPilot activity (B5 tab) ─────────────────────────────────────────────────
+// Session-scoped view of what the CoPilot did within the user's frame: the last
+// 24h of decisions (broadcast/blocked in detail, skips aggregated), the VP curve
+// over 7 days, and the currently effective caps. Read-only — the frame itself is
+// changed via PATCH /api/me/settings.
+
+export function registerCopilotActivityRoute(app: FastifyInstance): void {
+  app.get("/api/me/copilot/activity", {
+    schema: { tags: ["Account"], summary: "CoPilot-Aktivität (24h) + VP-Verlauf + aktive Caps", security: [{ sessionToken: [] }] }
+  }, async (request, reply) => {
+    const session = sessionFromHeaders(request.headers as Record<string, unknown>);
+    if (!session) return reply.code(401).send({ error: "unauthorized" });
+    const username = session.user.username;
+    const db = getDb();
+
+    const settings = getUserSettings(username);
+    const caps     = getEffectiveCopilotCaps(username);
+    const cooldown = (db.prepare("SELECT copilot_vp_cooldown AS c FROM user_settings WHERE username = ?")
+      .get(username) as { c: number | null } | undefined)?.c === 1;
+
+    // Decision rows of the last 24h that reached the executor (would_vote).
+    // Snipe votes are tagged via their event row (shadow_row_id backlink).
+    const votes = (db.prepare(`
+      SELECT r.id, r.run_at, r.executed_at, r.author, r.permlink, r.title, r.category,
+             r.suggested_weight_bps, r.executed_weight_bps, r.executed_tx_id, r.executed_error,
+             r.reasons_json, r.post_score, r.v4_score, r.vp_bps_at_run,
+             s.id IS NOT NULL AS is_snipe
+      FROM vb_copilot_shadow_runs r
+      LEFT JOIN vb_inflow_snipe_events s ON s.shadow_row_id = r.id
+      WHERE r.username = ? AND r.decision = 'would_vote'
+        AND r.run_at >= datetime('now', '-24 hours')
+      ORDER BY r.run_at DESC
+    `).all(username) as Array<{
+      id: string; run_at: string; executed_at: string | null; author: string | null;
+      permlink: string | null; title: string | null; category: string | null;
+      suggested_weight_bps: number | null; executed_weight_bps: number | null;
+      executed_tx_id: string | null; executed_error: string | null;
+      reasons_json: string | null; post_score: number | null; v4_score: number | null;
+      vp_bps_at_run: number | null; is_snipe: number;
+    }>).map(r => ({
+      id:          r.id,
+      runAt:       r.run_at,
+      executedAt:  r.executed_at,
+      author:      r.author,
+      permlink:    r.permlink,
+      title:       r.title,
+      category:    r.category,
+      weightBps:   r.executed_weight_bps ?? r.suggested_weight_bps,
+      txId:        r.executed_tx_id,
+      error:       r.executed_error,
+      reasons:     safeJsonArray(r.reasons_json),
+      postScore:   r.post_score,
+      v4Score:     r.v4_score,
+      vpBpsAtRun:  r.vp_bps_at_run,
+      pinned:      r.category === "immer_voten",
+      snipe:       r.is_snipe === 1,
+      status:      r.executed_tx_id ? "broadcast" as const
+                 : r.executed_error ? "blocked"   as const
+                 :                    "pending"   as const,
+    }));
+
+    // Skips aggregated — the tab explains why nothing happened without listing
+    // every 30-min run row individually.
+    const skips = db.prepare(`
+      SELECT decision, COUNT(*) AS n
+      FROM vb_copilot_shadow_runs
+      WHERE username = ? AND decision != 'would_vote'
+        AND run_at >= datetime('now', '-24 hours')
+      GROUP BY decision ORDER BY n DESC
+    `).all(username) as Array<{ decision: string; n: number }>;
+
+    // VP curve: one point per shadow run over the last 7 days.
+    const vpSeries = db.prepare(`
+      SELECT MIN(run_at) AS run_at, MAX(vp_bps_at_run) AS vp_bps
+      FROM vb_copilot_shadow_runs
+      WHERE username = ? AND run_at >= datetime('now', '-7 days') AND vp_bps_at_run IS NOT NULL
+      GROUP BY run_id ORDER BY run_at ASC
+    `).all(username) as Array<{ run_at: string; vp_bps: number }>;
+
+    return {
+      settings: {
+        copilotEnabled:     settings.copilotEnabled,
+        copilotAutonomy:    settings.copilotAutonomy,
+        hasAutoVoteConsent: hasConsent(username, "auto_vote"),
+      },
+      caps: {
+        maxWeightBps: caps.maxWeightBps,
+        vpFloorBps:   caps.vpFloorBps,
+        vpResumeBps:  caps.vpResumeBps,
+        custom:       caps.custom,
+        // The frame the user may set caps within (platform bounds).
+        limits: {
+          minWeightBps: COPILOT_MIN_USER_WEIGHT_BPS,
+          maxWeightBps: copilotConfig.maxWeightBps,
+          minFloorBps:  copilotConfig.vpFloorBps,
+          maxFloorBps:  COPILOT_MAX_USER_FLOOR_BPS,
+        },
+      },
+      vpCooldown: cooldown,
+      votes,
+      skips,
+      vpSeries: vpSeries.map(p => ({ runAt: p.run_at, vpBps: p.vp_bps })),
+    };
+  });
+}
+
+function safeJsonArray(json: string | null): string[] {
+  if (!json) return [];
+  try {
+    const v = JSON.parse(json);
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch { return []; }
 }

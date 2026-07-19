@@ -577,6 +577,15 @@ function runMigrations(db: Database): void {
     if (usCols.length > 0 && !usCols.includes("copilot_vp_cooldown")) {
       db.exec("ALTER TABLE user_settings ADD COLUMN copilot_vp_cooldown INTEGER");
     }
+    // user_settings: per-user CoPilot caps (B5). NULL = platform default from
+    // copilotConfig. Users may only TIGHTEN the frame: max weight at most the
+    // global cap, VP floor at least the global floor (validated in settingsStore).
+    if (usCols.length > 0 && !usCols.includes("copilot_max_weight_bps")) {
+      db.exec("ALTER TABLE user_settings ADD COLUMN copilot_max_weight_bps INTEGER");
+    }
+    if (usCols.length > 0 && !usCols.includes("copilot_vp_floor_bps")) {
+      db.exec("ALTER TABLE user_settings ADD COLUMN copilot_vp_floor_bps INTEGER");
+    }
     // audit_events: vote source ('vote_plan' | 'opportunities' | 'manual') — lets the
     // dashboard mark manual votes (e.g. from the Opportunities tab) in today's runs.
     // NULL on historical rows = source unknown (no badge shown).

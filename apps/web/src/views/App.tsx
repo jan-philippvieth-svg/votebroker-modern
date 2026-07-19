@@ -33,6 +33,7 @@ declare global {
 
 import { AdminDashboard, isAdmin } from "./AdminDashboard";
 import { UserDashboard, type RecentVote } from "./UserDashboard";
+import { CopilotView } from "./CopilotView";
 import {
   AlertTriangle,
   ShieldCheck,
@@ -205,7 +206,7 @@ export function App() {
   const [strategyHydrated, setStrategyHydrated] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [curationConstants, setCurationConstants] = useState<CurationConstants | null>(null);
-  const [activeTab, setActiveTab] = useState<"dna" | "dashboard" | "community" | "opportunities" | "billing" | "admin">("dna");
+  const [activeTab, setActiveTab] = useState<"dna" | "dashboard" | "copilot" | "community" | "opportunities" | "billing" | "admin">("dna");
   const t = createTranslator(locale);
 
   // Keep refs in sync every render so interval callbacks always see fresh state
@@ -1195,10 +1196,11 @@ export function App() {
 
       {/* Tab navigation */}
       <nav style={{ display: "flex", borderBottom: "1px solid #21262d", background: "#ffffff", padding: "0 1.5rem" }}>
-        {(["dna", "dashboard", "community", "opportunities", "billing"] as const).map((tab) => {
+        {(["dna", "dashboard", "copilot", "community", "opportunities", "billing"] as const).map((tab) => {
           const labels: Record<string, string> = {
             dna: t("tabDna"),
             dashboard: t("tabDashboard"),
+            copilot: t("tabCopilot"),
             community: t("tabCommunity"),
             opportunities: t("tabOpportunities"),
             billing: t("tabSettings"),
@@ -1293,6 +1295,16 @@ export function App() {
           onGenerateVotes={generateVotes}
           onLoadOpportunities={loadOpportunities}
           onRefreshSnapshot={refreshSnapshot}
+        />
+      )}
+
+      {/* Tab: CoPilot */}
+      {activeTab === "copilot" && (
+        <CopilotView
+          session={session}
+          locale={locale}
+          timezone={timezone}
+          onTabChange={setActiveTab}
         />
       )}
 

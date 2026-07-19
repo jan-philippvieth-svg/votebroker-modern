@@ -30,8 +30,8 @@
  */
 
 import { getDb } from "../db/index.js";
-import { copilotConfig, broadcastConfig } from "../config.js";
-import { getUserSettings } from "../settings/settingsStore.js";
+import { broadcastConfig } from "../config.js";
+import { getUserSettings, getEffectiveCopilotCaps } from "../settings/settingsStore.js";
 import { hasConsent } from "../consent/consentStore.js";
 import { writeAuditEvent, type VoteRuleType } from "../audit/auditLog.js";
 import { vpCostBps } from "../curation/budgetMath.js";
@@ -171,6 +171,9 @@ export async function executeCopilotVotes(params: {
   const settings = getUserSettings(params.username);
   if (!settings.copilotAutonomy) return summary;   // silent: autonomy is off for this user
 
+  // Caps: per-user frame where the user set one, platform defaults otherwise (B5).
+  const caps = getEffectiveCopilotCaps(params.username);
+
   // Posting authority — cached per process, resolved once per run.
   const client  = createSteemClient();
   const cached  = getCachedAuthority(params.username);
@@ -187,10 +190,10 @@ export async function executeCopilotVotes(params: {
   let inCooldown = getVpCooldown(params.username);
 
   // Recovery: the pause lifts only once VP is back at the resume mark.
-  if (inCooldown && vpBps >= copilotConfig.vpResumeBps) {
+  if (inCooldown && vpBps >= caps.vpResumeBps) {
     setVpCooldown(params.username, false);
     inCooldown = false;
-    log.info(`[CoPilotExec] ${params.username}: VP recovered to ${vpBps} bps (≥ ${copilotConfig.vpResumeBps}) — cooldown lifted`);
+    log.info(`[CoPilotExec] ${params.username}: VP recovered to ${vpBps} bps (≥ ${caps.vpResumeBps}) — cooldown lifted`);
   }
 
   // Short form matches the shadow job's own log lines ("run 92136171 — …"),
@@ -206,9 +209,9 @@ export async function executeCopilotVotes(params: {
       threshold:     cand.v4Threshold,
       vpBps,
       caps: {
-        maxWeightBps: copilotConfig.maxWeightBps,
-        vpFloorBps:   copilotConfig.vpFloorBps,
-        taperKneeBps: copilotConfig.taperKneeBps,
+        maxWeightBps: caps.maxWeightBps,
+        vpFloorBps:   caps.vpFloorBps,
+        taperKneeBps: caps.taperKneeBps,
       },
     });
 
@@ -221,9 +224,9 @@ export async function executeCopilotVotes(params: {
       weightBps:          requestedWeightBps,
       pinned:             cand.pinned,
       caps: {
-        maxWeightBps: copilotConfig.maxWeightBps,
-        vpFloorBps:   copilotConfig.vpFloorBps,
-        vpResumeBps:  copilotConfig.vpResumeBps,
+        maxWeightBps: caps.maxWeightBps,
+        vpFloorBps:   caps.vpFloorBps,
+        vpResumeBps:  caps.vpResumeBps,
       },
     });
 
@@ -240,7 +243,7 @@ export async function executeCopilotVotes(params: {
       if (!inCooldown && gate.reason.startsWith("vp_floor")) {
         setVpCooldown(params.username, true);
         inCooldown = true;
-        log.info(`[CoPilotExec] ${params.username}: VP floor reached (vp=${vpBps} bps) — pausing until ≥ ${copilotConfig.vpResumeBps} bps`);
+        log.info(`[CoPilotExec] ${params.username}: VP floor reached (vp=${vpBps} bps) — pausing until ≥ ${caps.vpResumeBps} bps`);
       }
       continue;
     }

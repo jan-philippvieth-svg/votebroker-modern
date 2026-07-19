@@ -947,6 +947,9 @@ export interface UserSettings {
   curationModel:   CurationModel;
   copilotEnabled:  boolean;
   copilotAutonomy: boolean;
+  // Per-user CoPilot caps (B5). null = platform default.
+  copilotMaxWeightBps: number | null;
+  copilotVpFloorBps:   number | null;
 }
 
 export async function fetchUserSettings(token: string): Promise<UserSettings> {
@@ -964,6 +967,55 @@ export async function updateUserSettings(token: string, settings: Partial<UserSe
     body: JSON.stringify(settings),
   });
   if (!res.ok) throw new Error("Settings konnten nicht gespeichert werden.");
+  return res.json();
+}
+
+// ── CoPilot activity (B5 tab) ─────────────────────────────────────────────────
+
+export interface CopilotVoteRow {
+  id:         string;
+  runAt:      string;
+  executedAt: string | null;
+  author:     string | null;
+  permlink:   string | null;
+  title:      string | null;
+  category:   string | null;
+  weightBps:  number | null;
+  txId:       string | null;
+  error:      string | null;
+  reasons:    string[];
+  postScore:  number | null;
+  v4Score:    number | null;
+  vpBpsAtRun: number | null;
+  pinned:     boolean;
+  snipe:      boolean;
+  status:     "broadcast" | "blocked" | "pending";
+}
+
+export interface CopilotActivity {
+  settings: {
+    copilotEnabled:     boolean;
+    copilotAutonomy:    boolean;
+    hasAutoVoteConsent: boolean;
+  };
+  caps: {
+    maxWeightBps: number;
+    vpFloorBps:   number;
+    vpResumeBps:  number;
+    custom:       boolean;
+    limits: { minWeightBps: number; maxWeightBps: number; minFloorBps: number; maxFloorBps: number };
+  };
+  vpCooldown: boolean;
+  votes:      CopilotVoteRow[];
+  skips:      Array<{ decision: string; n: number }>;
+  vpSeries:   Array<{ runAt: string; vpBps: number }>;
+}
+
+export async function fetchCopilotActivity(token: string): Promise<CopilotActivity> {
+  const res = await fetch(`${API_BASE}/api/me/copilot/activity`, {
+    headers: { session: token },
+  });
+  if (!res.ok) throw new Error("CoPilot-Aktivität konnte nicht geladen werden.");
   return res.json();
 }
 
