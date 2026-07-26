@@ -95,9 +95,9 @@ export function getVpContext(username: string): VpContext | null {
 
   // Latest sampled VP snapshot
   const snap = db.prepare(`
-    SELECT vp_bps, sp_approx FROM vb_vp_snapshots
+    SELECT vp_bps, sp_approx, full_vote_usd FROM vb_vp_snapshots
     WHERE username = ? ORDER BY sampled_at DESC LIMIT 1
-  `).get(username) as { vp_bps: number; sp_approx: number } | undefined;
+  `).get(username) as { vp_bps: number; sp_approx: number; full_vote_usd: number | null } | undefined;
 
   if (!snap) return null;
 
@@ -107,9 +107,14 @@ export function getVpContext(username: string): VpContext | null {
   const budgetPct   = dynamicBudgetPct(vpPct, targetPct, DAILY_REGEN_BPS / 100);
   const budgetBps   = Math.round(budgetPct * 100);
 
-  // Approximate full-power vote value: SP × 0.02 × (current VP / 100) × SBD price ≈ USD
-  // We use SP as a rough proxy (1 SP ≈ 1 SBD for this estimate).
-  const voteUsd = Math.round(snap.sp_approx * 0.02 * (vpPct / 100) * 10_000) / 10_000;
+  // Full-power vote value in USD, VP-scaled. full_vote_usd is the sampler's
+  // reward-fund-based estimate at 100% VP; scale to current VP (rshares ∝ mana).
+  // Fallback for pre-2026-07-26 snapshot rows (full_vote_usd NULL): the legacy
+  // proxy — knowingly wrong in scale (sp_approx held VESTS there), kept only so
+  // the first run after deploy is not blocked before the sampler's next tick.
+  const voteUsd = snap.full_vote_usd !== null
+    ? Math.round(snap.full_vote_usd * (vpPct / 100) * 10_000) / 10_000
+    : Math.round(snap.sp_approx * 0.02 * (vpPct / 100) * 10_000) / 10_000;
 
   return { vpBps, budgetBps, voteUsd };
 }

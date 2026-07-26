@@ -850,6 +850,13 @@ function runMigrations(db: Database): void {
       );
       CREATE INDEX IF NOT EXISTS idx_vp_snapshots_user ON vb_vp_snapshots(username, sampled_at);
     `);
+    // full_vote_usd: reward-fund-based USD value of a 100%-weight/100%-VP vote at
+    // sample time. Rows before 2026-07-26 have NULL here AND carry effective VESTS
+    // (not SP) in sp_approx — readers must not mix the two eras (see vpSampler).
+    const vpsCols = (db.prepare("PRAGMA table_info(vb_vp_snapshots)").all() as Array<{ name: string }>).map(c => c.name);
+    if (!vpsCols.includes("full_vote_usd")) {
+      db.exec("ALTER TABLE vb_vp_snapshots ADD COLUMN full_vote_usd REAL");
+    }
 
     // Daily price history for autopilot backtesting (USD values per day)
     db.exec(`
