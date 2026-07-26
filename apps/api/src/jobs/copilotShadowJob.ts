@@ -29,6 +29,7 @@ import { calcOpportunityScoreV5, getActiveV5Calibration, type V5Result } from ".
 import { MIN_GROWTH_FACTOR_SAMPLE } from "./signalCompute.js";
 import { getPostCacheMetrics } from "../chain/postCache.js";
 import { vpCostBps, dynamicBudgetPct } from "../curation/budgetMath.js";
+import { buildAuthorYieldModel, type AuthorYieldStats } from "../curation/authorYield.js";
 import { upsertModelPrediction } from "../chain/modelPredictions.js";
 import { copilotConfig } from "../config.js";
 import { executeCopilotVotes } from "./copilotExecutor.js";
@@ -337,11 +338,20 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
     (a, b) => PRIORITY[b.category] - PRIORITY[a.category]
   );
 
+  // Author-yield model (ADR-009): built ONCE per user run from realized votes;
+  // null when the voter's history is too thin — every author is then neutral.
+  const yieldModel = buildAuthorYieldModel(username);
+  const yieldSignal = (s: AuthorYieldStats | undefined) => s === undefined ? null : {
+    multiplier: s.multiplier, postMean: s.postMean, rawMean: s.rawMean,
+    nEff: s.nEff, confidence: s.confidence,
+  };
+
   for (const rule of sortedRules) {
     const posts      = postMap.get(rule.username) ?? [];
     const weightBps  = Math.round(rule.maxWeightPct * 100);
     const costBps    = vpCostBps(weightBps);
     const whale      = getWhaleSignal(rule.username);
+    const authorYield = yieldModel?.authors.get(rule.username);
 
     const baseSignals = {
       vpBpsAtRun:        vpCtx.vpBps,
@@ -514,6 +524,7 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
           remainingHours:        best.remainingHours,
           pendingPayoutSbd:      best.pendingPayoutSbd,
           authorAvgSpPerVp,
+          authorYield:           yieldSignal(authorYield),
           opportunityScore:      oppResult.finalScore,
           opportunityScoreRaw:   oppResult.score,
           opportunityComponents: oppResult.components,
@@ -604,6 +615,7 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
         remainingHours:        best.remainingHours,
         pendingPayoutSbd:      best.pendingPayoutSbd,
         authorAvgSpPerVp,
+        authorYield:           yieldSignal(authorYield),
         opportunityScore:      oppResult.finalScore,
         opportunityScoreRaw:   oppResult.score,
         opportunityComponents: oppResult.components,
@@ -743,6 +755,7 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
         category:  r.category,
         pinned:    r.category === "immer_voten",
         v4PGood, v4Threshold,
+        yieldMultiplier: yieldModel?.authors.get(r.author!)?.multiplier ?? null,
       };
     });
   if (voteCandidates.length > 0) {

@@ -173,3 +173,46 @@ test("optimizer: missing v4 fields degrade to VP-scaled base weight", () => {
   const w = computeOptimizedWeightBps({ baseWeightBps: 2_000, pGood: null, threshold: null, vpBps: 10_000, caps: OPT_CAPS });
   assert.equal(w, 2_000);
 });
+
+// ── Yield layer (ADR-009) ─────────────────────────────────────────────────────
+
+test("yield: absent or null multiplier is bit-identical to legacy behavior", () => {
+  const legacy  = computeOptimizedWeightBps({ baseWeightBps: 1_000, pGood: 0.95, threshold: 0.5, vpBps: 10_000, caps: OPT_CAPS });
+  const absent  = computeOptimizedWeightBps({ baseWeightBps: 1_000, pGood: 0.95, threshold: 0.5, vpBps: 10_000, yieldMultiplier: undefined, caps: OPT_CAPS });
+  const nulled  = computeOptimizedWeightBps({ baseWeightBps: 1_000, pGood: 0.95, threshold: 0.5, vpBps: 10_000, yieldMultiplier: null, caps: OPT_CAPS });
+  const neutral = computeOptimizedWeightBps({ baseWeightBps: 1_000, pGood: 0.95, threshold: 0.5, vpBps: 10_000, yieldMultiplier: 1, caps: OPT_CAPS });
+  assert.equal(absent, legacy);
+  assert.equal(nulled, legacy);
+  assert.equal(neutral, legacy);
+});
+
+test("yield: weak author keeps a damped boost, base weight is never reduced", () => {
+  // q = 0.9, m = 0.5 → 1000 + 4000×0.45 = 2800 (vs 4600 legacy)
+  const w = computeOptimizedWeightBps({ baseWeightBps: 1_000, pGood: 0.95, threshold: 0.5, vpBps: 10_000, yieldMultiplier: 0.5, caps: OPT_CAPS });
+  assert.equal(w, 2_800);
+  // even m at the exploration floor never cuts below the strategy base
+  const floor = computeOptimizedWeightBps({ baseWeightBps: 1_500, pGood: 0.5, threshold: 0.5, vpBps: 10_000, yieldMultiplier: 0.4, caps: OPT_CAPS });
+  assert.equal(floor, 1_500);
+});
+
+test("yield: strong author accelerates but clamp01 holds the hard cap", () => {
+  // q = 0.6, m = 1.3 → q_eff = 0.78 → 1000 + 4000×0.78 = 4120
+  const w = computeOptimizedWeightBps({ baseWeightBps: 1_000, pGood: 0.8, threshold: 0.5, vpBps: 10_000, yieldMultiplier: 1.3, caps: OPT_CAPS });
+  assert.equal(w, 4_120);
+  // q = 0.9, m = 1.3 → q_eff = 1.17 → clamped to 1 → exactly maxWeightBps, never above
+  const capped = computeOptimizedWeightBps({ baseWeightBps: 1_000, pGood: 0.95, threshold: 0.5, vpBps: 10_000, yieldMultiplier: 1.3, caps: OPT_CAPS });
+  assert.equal(capped, 5_000);
+});
+
+test("yield: multiplier without v4 quality changes nothing (q = 0 stays 0)", () => {
+  const w = computeOptimizedWeightBps({ baseWeightBps: 2_000, pGood: null, threshold: null, vpBps: 10_000, yieldMultiplier: 1.3, caps: OPT_CAPS });
+  assert.equal(w, 2_000);
+});
+
+test("yield: degenerate multiplier (0 or negative) degrades to neutral", () => {
+  const legacy = computeOptimizedWeightBps({ baseWeightBps: 1_000, pGood: 0.95, threshold: 0.5, vpBps: 10_000, caps: OPT_CAPS });
+  const zero   = computeOptimizedWeightBps({ baseWeightBps: 1_000, pGood: 0.95, threshold: 0.5, vpBps: 10_000, yieldMultiplier: 0, caps: OPT_CAPS });
+  const neg    = computeOptimizedWeightBps({ baseWeightBps: 1_000, pGood: 0.95, threshold: 0.5, vpBps: 10_000, yieldMultiplier: -2, caps: OPT_CAPS });
+  assert.equal(zero, legacy);
+  assert.equal(neg, legacy);
+});

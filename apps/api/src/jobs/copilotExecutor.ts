@@ -58,19 +58,33 @@ export interface CopilotCandidate {
   pinned:      boolean;        // immer_voten/inflow_snipe: vote exactly as configured — no optimizer, no clamp
   v4PGood:     number | null;  // v4 quality on this candidate (drives relative strength)
   v4Threshold: number | null;
+  // Realized-yield multiplier for this author (curation/authorYield.ts, ADR-009):
+  // scales the v4-quality headroom only — null/absent = neutral (legacy behavior).
+  yieldMultiplier?: number | null;
   ruleType?:   VoteRuleType;   // special rule engine that produced this candidate (tagged in every audit row)
 }
 
 /**
- * Weight optimizer (B3): v4 quality sets the relative strength, current VP the
- * overall generosity. w = g × (b + (maxW − b) × q); see copilotConfig for the
- * rationale. Missing v4 fields degrade to q = 0 (base weight, VP-scaled).
+ * Weight optimizer (B3 + yield layer): v4 quality sets the relative strength,
+ * current VP the overall generosity, and the author's realized-yield multiplier
+ * modulates ONLY the quality headroom:
+ *
+ *   w = g × (b + (maxW − b) × clamp01(q × m))
+ *
+ * m comes from curation/authorYield.ts (ADR-009): proven-strong authors get
+ * their boost accelerated (m > 1, still hard-capped at maxW via clamp01),
+ * proven-weak authors keep a bounded fraction of it (m ≥ exploration floor).
+ * Missing yield data means m = 1 — bit-identical to the pre-yield behavior.
+ * The strategy base b is never reduced: w ≥ g × b holds for every author, so
+ * the user's configured band weight is untouched by the yield layer.
+ * Missing v4 fields degrade to q = 0 (base weight, VP-scaled).
  */
 export function computeOptimizedWeightBps(p: {
-  baseWeightBps: number;
-  pGood:         number | null;
-  threshold:     number | null;
-  vpBps:         number;
+  baseWeightBps:    number;
+  pGood:            number | null;
+  threshold:        number | null;
+  vpBps:            number;
+  yieldMultiplier?: number | null;
   caps: { maxWeightBps: number; vpFloorBps: number; taperKneeBps: number };
 }): number {
   const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
@@ -78,10 +92,11 @@ export function computeOptimizedWeightBps(p: {
   const q = p.pGood != null && p.threshold != null && p.threshold < 1
     ? clamp01((p.pGood - p.threshold) / (1 - p.threshold))
     : 0;
+  const m = p.yieldMultiplier != null && p.yieldMultiplier > 0 ? p.yieldMultiplier : 1;
   const g = p.caps.taperKneeBps > p.caps.vpFloorBps
     ? clamp01((p.vpBps - p.caps.vpFloorBps) / (p.caps.taperKneeBps - p.caps.vpFloorBps))
     : 1;
-  return Math.round(g * (b + (p.caps.maxWeightBps - b) * q));
+  return Math.round(g * (b + (p.caps.maxWeightBps - b) * clamp01(q * m)));
 }
 
 /**
@@ -248,10 +263,11 @@ export async function executeCopilotVotes(params: {
     // Weight optimizer — recomputed per vote against the CURRENT (declining)
     // VP so a long run tapers itself. Pinned rules vote exactly as configured.
     const requestedWeightBps = cand.pinned ? cand.weightBps : computeOptimizedWeightBps({
-      baseWeightBps: cand.weightBps,
-      pGood:         cand.v4PGood,
-      threshold:     cand.v4Threshold,
+      baseWeightBps:   cand.weightBps,
+      pGood:           cand.v4PGood,
+      threshold:       cand.v4Threshold,
       vpBps,
+      yieldMultiplier: cand.yieldMultiplier,
       caps: {
         maxWeightBps: caps.maxWeightBps,
         vpFloorBps:   caps.vpFloorBps,
@@ -322,7 +338,7 @@ export async function executeCopilotVotes(params: {
       author: cand.author, permlink: cand.permlink, weightBps: gate.weightBps,
       voteSource: "copilot", ruleType: cand.ruleType,
       detail: `copilot autonomous broadcast | ${runTag} vp=${vpBps} base=${cand.weightBps}`
-        + (cand.pinned ? " pinned" : ` pGood=${cand.v4PGood?.toFixed(3) ?? "n/a"}`),
+        + (cand.pinned ? " pinned" : ` pGood=${cand.v4PGood?.toFixed(3) ?? "n/a"} yieldM=${cand.yieldMultiplier?.toFixed(2) ?? "n/a"}`),
     });
 
     try {
