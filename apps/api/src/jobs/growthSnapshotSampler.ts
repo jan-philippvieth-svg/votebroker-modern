@@ -269,8 +269,14 @@ export async function runGrowthSnapshotSampler(log: typeof console = console): P
         row.post_final_payout_sbd, row.post_active_votes_count,
         (realizedMs - votedMs) / 60_000,
         "native", 0,  // final: always accurate, never collocated with timed checkpoints
+        // active_votes is empty after payout → all whale/rshares fields NULL.
+        // Must bind ALL 10 remaining columns (whale_count … median_rshares); the
+        // last two (total_rshares_sum, median_rshares) were added with the causal
+        // extension and were missing here — every due final snapshot then threw
+        // "Too few parameter values", aborting the run before the shadow section.
         null, null, null, null,
         null, null, null, null,
+        null, null,
       );
     }
   })();
