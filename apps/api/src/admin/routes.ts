@@ -14,6 +14,7 @@ import { getPostScannerStats } from "../jobs/postScannerJob.js";
 import { getShadowScannerStats } from "../jobs/copilotShadowJob.js";
 import { getOpportunityScannerStats } from "../jobs/opportunityRefreshJob.js";
 import { RESOLUTION_WINDOW_HOURS } from "../jobs/shadowOutcomeResolverJob.js";
+import { getCopilotKpi } from "../curation/copilotKpi.js";
 
 // Target corpus of resolved ground-truth outcomes at which the training data is
 // considered fully "ML-ready" for robust per-segment model benchmarking. Used
@@ -952,6 +953,17 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
   }));
 
   // ── Signal Layer admin endpoints ────────────────────────────────────────────
+
+  // CoPilot KPI baseline (Phase 0.3, DevLog 2026-07-26): realized SP/day and
+  // SP per full-vote equivalent of the executor's own broadcasts — the fixed
+  // before/after metric for every curation optimization.
+  app.get("/api/admin/copilot-kpi", { schema: { tags: ["Admin"], summary: "CoPilot KPI — realisierte Curation-Baseline" } }, async (request, reply) => {
+    const admin = requireAdmin(request);
+    if (!admin) return reply.code(403).send({ error: "forbidden" });
+    const q = request.query as { windowDays?: string };
+    const windowDays = Math.min(Math.max(Number(q.windowDays ?? 30) || 30, 1), 365);
+    return getCopilotKpi(admin.username, windowDays);
+  });
 
   app.get("/api/admin/signal-status", { schema: { tags: ["Admin"], summary: "Signal Layer Datenstatus" } }, async (request, reply) => {
     if (!requireAdmin(request)) return reply.code(403).send({ error: "forbidden" });
