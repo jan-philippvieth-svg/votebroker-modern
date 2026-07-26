@@ -99,6 +99,23 @@ export const copilotConfig = {
     minPerDay: Number(process.env.COPILOT_AUTHOR_CAP_MIN_PER_DAY ?? 5),
     maxPerDay: Number(process.env.COPILOT_AUTHOR_CAP_MAX_PER_DAY ?? 15),
   },
+  // Author-yield layer (2026-07-26, ADR-009): realized curation efficiency per
+  // author modulates the OPTIMIZER's v4-quality headroom — never the user's
+  // strategy band, never pinned rules. Estimation is empirical-Bayes Normal
+  // shrinkage over exponentially decayed observations (curation/authorYield.ts);
+  // every mathematical parameter lives HERE, env-tunable, nothing per-author
+  // hardcoded. multiplierFloor is the exploration floor: even authors with
+  // proven-low yield keep that fraction of their quality boost, so they stay
+  // measurable and can recover (bandit-style exploration reserve).
+  yield: {
+    halfLifeDays:          Number(process.env.COPILOT_YIELD_HALF_LIFE_DAYS   ?? 60),   // decay: observation weight 0.5^(age/halfLife)
+    priorStrengthK:        Number(process.env.COPILOT_YIELD_PRIOR_STRENGTH   ?? 8),    // pseudo-votes pulling toward the global mean
+    minEffectiveN:         Number(process.env.COPILOT_YIELD_MIN_EFFECTIVE_N  ?? 3),    // below → neutral multiplier 1
+    minGlobalObservations: Number(process.env.COPILOT_YIELD_MIN_GLOBAL_OBS   ?? 30),   // voter needs this many realized votes at all
+    multiplierFloor:       Number(process.env.COPILOT_YIELD_MULTIPLIER_FLOOR ?? 0.4),  // exploration floor on the quality boost
+    multiplierCeil:        Number(process.env.COPILOT_YIELD_MULTIPLIER_CEIL  ?? 1.3),  // acceleration cap for proven authors
+    winsorMultiple:        Number(process.env.COPILOT_YIELD_WINSOR_MULTIPLE  ?? 5),    // per-vote yield cap = multiple × decayed global median
+  },
   // inflow_snipe (Phase 2, ADR-pending): front-run a predictable high-value
   // follow-up vote. Shadow-first — mode stays 'shadow' until one full payout
   // cycle confirms simulated vs. actual curation (manual go/no-go), then
