@@ -418,14 +418,20 @@ export function startGrowthSnapshotSampler(log: typeof console = console): void 
   if (_started) return;
   _started = true;
 
+  // Serialize the error INTO the message string: passed a pino logger, a second
+  // object arg is dropped unless the message has a placeholder — that is exactly
+  // how the 18-vs-20 param bug stayed invisible for weeks. A single interpolated
+  // string works for both pino and console.
+  const fmt = (err: unknown) => err instanceof Error ? (err.stack ?? err.message) : String(err);
+
   function schedule(): void {
     _timer = setTimeout(async () => {
-      try { await runGrowthSnapshotSampler(log); } catch (err) { log.warn("[GrowthSnapshot] error:", err); }
+      try { await runGrowthSnapshotSampler(log); } catch (err) { log.warn(`[GrowthSnapshot] error: ${fmt(err)}`); }
       schedule();
     }, INTERVAL_MS);
   }
 
-  runGrowthSnapshotSampler(log).catch(err => log.warn("[GrowthSnapshot] initial run error:", err));
+  runGrowthSnapshotSampler(log).catch(err => log.warn(`[GrowthSnapshot] initial run error: ${fmt(err)}`));
   schedule();
   log.info("[GrowthSnapshot] Started — sampling every 30 min");
 }
