@@ -150,6 +150,7 @@ function clearCheckpoint(username: string): void {
 export async function rebuildVoteOutcomes(
   username: string,
   log: typeof console = console,
+  opts: { sinceMs?: number } = {},
 ): Promise<RebuildReport> {
   const t0 = Date.now();
   const db  = getDb();
@@ -219,7 +220,18 @@ export async function rebuildVoteOutcomes(
   const parseTs  = (s: string) => new Date(s.endsWith("Z") ? s : s + "Z").getTime();
   const oldestVote = parseTs(votes[0].created_at);
 
-  const savedCheckpoint = loadCheckpoint(username);
+  // Incremental mode (sinceMs): stop as soon as the scan reaches history older
+  // than the window, instead of walking all the way back to the first vote.
+  // Lets the hourly run cost 2–3 pages where the daily full scan costs up to 50.
+  const shallow    = typeof opts.sinceMs === "number";
+  const fullCutoff = oldestVote - 24 * 3600 * 1000;
+  const scanCutoff = shallow
+    ? Math.max(fullCutoff, Date.now() - opts.sinceMs!)
+    : fullCutoff;
+
+  // Shallow runs never touch the checkpoint — it belongs to the deep scan and
+  // must not be clobbered with a cursor that only covers the recent window.
+  const savedCheckpoint = shallow ? null : loadCheckpoint(username);
   const resumed   = savedCheckpoint !== null;
   let   from      = savedCheckpoint ?? -1;
   let   reachedEnd   = false;
@@ -231,7 +243,7 @@ export async function rebuildVoteOutcomes(
   }
 
   const PAGE_SIZE = 100;
-  const MAX_PAGES = 50;
+  const MAX_PAGES = shallow ? 8 : 50;
 
   for (let page = 0; page < MAX_PAGES && !reachedEnd; page++) {
     let batch: HistoryEntry[];
@@ -254,7 +266,7 @@ export async function rebuildVoteOutcomes(
 
     for (const entry of [...batch].reverse()) {
       const ts = new Date(entry[1].timestamp + "Z").getTime();
-      if (ts < oldestVote - 24 * 3600 * 1000) { reachedEnd = true; break; }
+      if (ts < scanCutoff) { reachedEnd = true; break; }
 
       const [opType, opData] = entry[1].op;
       if (opType === "curation_reward" && opData["curator"] === username) {
@@ -286,10 +298,10 @@ export async function rebuildVoteOutcomes(
     if (oldest <= 0) break;
     from = oldest - 1;
 
-    saveCheckpoint(username, from);
+    if (!shallow) saveCheckpoint(username, from);
   }
 
-  log.info(`[Rebuild] Scanned ${rewardsFound} curation_reward ops (${pagesScanned} pages)`);
+  log.info(`[Rebuild] Scanned ${rewardsFound} curation_reward ops (${pagesScanned} pages${shallow ? ", incremental" : ""})`);
 
   // ── 5. Insert pending/not-found votes (INSERT OR IGNORE preserves existing rewards) ─
   const insertPending = db.prepare(`
@@ -301,12 +313,16 @@ export async function rebuildVoteOutcomes(
   let matched = 0, pending = 0, notFound = 0;
   const nowMs = Date.now();
 
+  // Prepared once — this loop runs per vote, and the hourly job re-runs it 24×
+  // a day. Re-compiling the statement inside the loop is pure overhead.
+  const selectRealized = db.prepare(
+    "SELECT realized_sp FROM vb_vote_outcomes WHERE vote_key = ?"
+  );
+
   const classifyAll = db.transaction(() => {
     for (const [postKey, vote] of voteMap) {
       const voteKey = `${username}/${postKey}`;
-      const existing = db.prepare(
-        "SELECT realized_sp FROM vb_vote_outcomes WHERE vote_key = ?"
-      ).get(voteKey) as { realized_sp: number | null } | undefined;
+      const existing = selectRealized.get(voteKey) as { realized_sp: number | null } | undefined;
 
       if (existing?.realized_sp != null) {
         matched++;
@@ -320,7 +336,7 @@ export async function rebuildVoteOutcomes(
   });
 
   classifyAll();
-  clearCheckpoint(username);
+  if (!shallow) clearCheckpoint(username);
 
   const report: RebuildReport = {
     username, votesFound: votes.length, rewardsFound, matched, pending, notFound,
