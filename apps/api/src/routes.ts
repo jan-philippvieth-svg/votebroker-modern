@@ -77,6 +77,24 @@ const PUBLIC_IMAGES_DIR = (() => {
 // Extend to jpg/webp when needed — each extension requires a correct Content-Type mapping.
 const PUBLIC_IMG_RE = /^[a-z0-9_-]+\.png$/;
 
+// Echter Marktkurs STEEM/USD aus vb_price_history (PriceSampler, CoinGecko, täglich).
+// Der Witness-Feed (sbdPerSteem) taugt nur als Näherung: er quotiert STEEM in SBD und
+// setzt SBD dabei auf 1 USD. Heute deckt sich das mit dem Markt, aber es ist eine
+// Peg-Annahme, kein Kurs. Älter als 3 Tage → null, dann fällt der Client auf den Feed zurück.
+const STEEM_USD_MAX_AGE_DAYS = 3;
+
+function latestSteemUsd(): number | null {
+  const row = getDb().prepare(`
+    SELECT steem_usd, date_str
+    FROM vb_price_history
+    WHERE steem_usd > 0
+      AND date_str >= date('now', ?)
+    ORDER BY date_str DESC
+    LIMIT 1
+  `).get(`-${STEEM_USD_MAX_AGE_DAYS} days`) as { steem_usd: number; date_str: string } | undefined;
+  return row ? row.steem_usd : null;
+}
+
 export async function registerRoutes(app: FastifyInstance): Promise<void> {
   app.get("/health", {
     schema: { tags: ["System"], summary: "Health-Check" }
@@ -299,7 +317,8 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(400).send({ error: "invalid_request", detail: "username is required" });
     }
     try {
-      return await fetchSteemAccountSnapshot(query.data.username);
+      const snapshot = await fetchSteemAccountSnapshot(query.data.username);
+      return { ...snapshot, steemUsd: latestSteemUsd() };
     } catch (err) {
       return reply.code(404).send({
         error: "account_not_found",

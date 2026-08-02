@@ -1884,6 +1884,9 @@ function VBEarningsCard({ session, pendingCuration, todayStats, snapshot, recent
   }, [session.token, period, recentVotesCount]);
 
   const sbdPrStm = snapshot?.sbdPerSteem ?? 0.051;
+  // USD-Anzeige am echten Marktkurs. sbdPerSteem ist nur der Witness-Feed — der quotiert
+  // STEEM in SBD und pegt SBD dabei auf 1 USD; als Fallback brauchbar, aber keine Quelle.
+  const steemUsd = (snapshot?.steemUsd && snapshot.steemUsd > 0) ? snapshot.steemUsd : sbdPrStm;
   const periods: { id: VBEarningsPeriod; label: string }[] = [
     { id:"7d",  label: t("earnings7d")     },
     { id:"30d", label: t("earnings30d")    },
@@ -1896,7 +1899,7 @@ function VBEarningsCard({ session, pendingCuration, todayStats, snapshot, recent
   const realizedSp = data?.totals.realizedSp ?? 0;
   const pendingSp  = pendingCuration?.pendingSp ?? 0;
   const totalSp    = realizedSp + pendingSp;   // what VoteBroker actually earned you
-  const usdApprox  = totalSp * sbdPrStm;
+  const usdApprox  = totalSp * steemUsd;
   const todayVotes = todayStats?.totalVotes ?? 0;
   const spPerVote  = data && data.totals.voteCount > 0 ? totalSp / data.totals.voteCount : 0;
   const since      = data?.attributionStart ?? "";

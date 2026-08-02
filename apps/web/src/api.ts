@@ -464,6 +464,7 @@ export interface SteemAccountSnapshot {
   fullPowerVoteUsd: number;
   currentVoteUsd: number;
   sbdPerSteem: number;  // SBD per STEEM (witness median price feed, not USD/STEEM)
+  steemUsd?: number|null;  // echter Marktkurs STEEM/USD (CoinGecko); null wenn älter als 3 Tage
 }
 
 export async function getAccountSnapshot(username: string): Promise<SteemAccountSnapshot> {
