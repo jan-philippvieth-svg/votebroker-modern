@@ -16,6 +16,8 @@
  * (which post of an author) stays v3's ranking: the matched-cohort evidence
  * validates v4's verdicts on exactly these logged candidates, not v4's own
  * picks. All models keep recording their own verdicts in vb_model_predictions.
+ * v4 and v5 additionally rank the whole eligible set and record their own top
+ * pick (independentBest) — analysis only, it never moves the logged candidate.
  */
 
 import { randomUUID } from "node:crypto";
@@ -213,6 +215,43 @@ function buildV4Params(category: string, post: PostOpportunity, whale: WhaleSign
 }
 
 // Map a V4Result (+ optional independent-pick divergence note) to row columns.
+// v5's logged verdict plus its own top pick over the candidate set. Mirrors the
+// independentBest that v4 carries in v4_components: the verdict belongs to the
+// candidate the row logged (that is the one the resolver labels), the pick makes
+// a divergent choice visible without changing what gets labeled.
+export interface V5Logged {
+  result:          V5Result;
+  independentBest: { permlink: string; evSpPerVp: number; score: number; diverges: boolean };
+}
+
+/**
+ * Rank v5-scored candidates and build the row's v5 payload.
+ *
+ * The verdict returned is the one for `loggedPermlink` — the candidate v3 picked
+ * and the resolver will label — NEVER the top pick's. Ranking only fills
+ * independentBest. Returns null when v5 did not score the logged candidate
+ * (unknown voter scale, hard skip filtered upstream); the row then carries no v5
+ * prediction at all, which keeps the arena's cohorts honest.
+ */
+export function pickV5Logged(
+  scored: Array<{ permlink: string; v5: V5Result }>,
+  loggedPermlink: string,
+): V5Logged | null {
+  const onLogged = scored.find(s => s.permlink === loggedPermlink);
+  if (!onLogged) return null;
+
+  const top = scored.reduce((a, b) => (b.v5.evSpPerVp > a.v5.evSpPerVp ? b : a));
+  return {
+    result: onLogged.v5,
+    independentBest: {
+      permlink:  top.permlink,
+      evSpPerVp: top.v5.evSpPerVp,
+      score:     top.v5.score,
+      diverges:  top.permlink !== loggedPermlink,
+    },
+  };
+}
+
 function v4Fields(
   v4: V4Result,
   independentBest?: { permlink: string; score: number; diverges: boolean },
@@ -328,7 +367,7 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
   // author/permlink for the dual-write below; per ADR-006 v5 adds NO columns to
   // vb_copilot_shadow_runs and lands exclusively in vb_model_predictions.
   const v5Cal    = getActiveV5Calibration();
-  const v5ByPost = new Map<string, V5Result>();
+  const v5ByPost = new Map<string, V5Logged>();
 
   // Sort rules by priority (mirrors buildVotePlan sort)
   const PRIORITY: Record<StrategyCategory, number> = {
@@ -467,21 +506,31 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
       diverges: v4Pick.p.permlink !== best.permlink,
     });
 
-    // ── Shadow model v5 (research) — EV verdict on the SAME logged candidate.
-    // pGood comes from v4's verdict on that candidate; calcOpportunityScoreV5
-    // returns null when this voter has no fitted efficiency scale.
+    // ── Shadow model v5 (research) — EV over the SAME candidate set.
+    // Symmetric to v4: v5 scores the logged candidate (its verdict is what the
+    // resolver later labels) and ALSO ranks all eligible itself, so a divergent
+    // pick is visible. Ranking is the half of v5 the arena could not see while it
+    // only judged v3's pick. Reuses v4Scored: pGood per candidate is an input to
+    // v5's EV, so no candidate is scored by v4 twice. Pure math, no chain calls.
+    // calcOpportunityScoreV5 returns null when this voter has no fitted scale.
     if (v5Cal) {
-      const v5 = calcOpportunityScoreV5({
-        voter:              username,
-        author:             rule.username,
-        category:           rule.category,
-        ageMinutes:         best.ageMinutes,
-        remainingHours:     best.remainingHours,
-        pendingPayoutSbd:   best.pendingPayoutSbd,
-        v4PGood:            v4OnBest.pGood,
-        suggestedWeightBps: weightBps,
-      }, v5Cal);
-      if (v5) v5ByPost.set(`${rule.username}/${best.permlink}`, v5);
+      const v5Scored = v4Scored
+        .flatMap(s => {
+          const v5 = calcOpportunityScoreV5({
+            voter:              username,
+            author:             rule.username,
+            category:           rule.category,
+            ageMinutes:         s.p.ageMinutes,
+            remainingHours:     s.p.remainingHours,
+            pendingPayoutSbd:   s.p.pendingPayoutSbd,
+            v4PGood:            s.v4.pGood,
+            suggestedWeightBps: weightBps,
+          }, v5Cal);
+          return v5 ? [{ permlink: s.p.permlink, v5 }] : [];
+        });
+
+      const v5Logged = pickV5Logged(v5Scored, best.permlink);
+      if (v5Logged) v5ByPost.set(`${rule.username}/${best.permlink}`, v5Logged);
     }
 
     // Opportunity gate check — gated by the configured decision model (ADR-008).
@@ -698,8 +747,9 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
       }
       // v5 shares the decision_id too and lands ONLY here (ADR-006: no legacy
       // columns). predicted_sp carries its EV scaled to the planner weight.
-      const v5 = v5ByPost.get(`${row.author}/${row.permlink}`);
-      if (v5) {
+      const v5Logged = v5ByPost.get(`${row.author}/${row.permlink}`);
+      if (v5Logged) {
+        const v5 = v5Logged.result;
         upsertModelPrediction(db, {
           decisionId:         row.id,
           model:              "v5",
@@ -716,6 +766,7 @@ async function runShadowEval(username: string, log: typeof console): Promise<voi
           rawJson:            JSON.stringify({
             ...v5.components,
             evSpPerVp: v5.evSpPerVp, threshold: v5.threshold, hardSkip: v5.hardSkip,
+            independentBest: v5Logged.independentBest,
           }),
           predictedAt:        row.run_at,
         });
