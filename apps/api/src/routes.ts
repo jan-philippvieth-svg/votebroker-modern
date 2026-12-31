@@ -7,6 +7,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { writeAuditEvent } from "./audit/auditLog.js";
+import { operatorTokenMatches } from "./auth/operatorToken.js";
 import { getSession } from "./auth/sessionStore.js";
 import { broadcastSteemConnectVote } from "./auth/steemConnect.js";
 import {
@@ -161,8 +162,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/devlog/published-features", {
     schema: { tags: ["Devlog"], summary: "Bereits kommunizierte Feature-Cluster (operator)" }
   }, async (request, reply) => {
-    const token = (request.headers["x-operator-token"] as string | undefined) ?? "";
-    if (!token || token !== operatorConfig.token || !operatorConfig.token) {
+    if (!operatorTokenMatches(request.headers["x-operator-token"], operatorConfig.token)) {
       return reply.code(403).send({ error: "operator_token_required" });
     }
     const contextType = (request.query as Record<string, string>)["context"] ?? "devlog";
@@ -183,8 +183,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/devlog/recent-stories", {
     schema: { tags: ["Devlog"], summary: "Neue Storys seit letztem Fee-Report (operator)" }
   }, async (request, reply) => {
-    const token = (request.headers["x-operator-token"] as string | undefined) ?? "";
-    if (!token || token !== operatorConfig.token || !operatorConfig.token) {
+    if (!operatorTokenMatches(request.headers["x-operator-token"], operatorConfig.token)) {
       return reply.code(403).send({ error: "operator_token_required" });
     }
     const since = (request.query as Record<string, string>)["since"] ?? "";
@@ -207,8 +206,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/devlog/record-stories", {
     schema: { tags: ["Devlog"], summary: "Storys als kommuniziert markieren (operator)" }
   }, async (request, reply) => {
-    const token = (request.headers["x-operator-token"] as string | undefined) ?? "";
-    if (!token || token !== operatorConfig.token || !operatorConfig.token) {
+    if (!operatorTokenMatches(request.headers["x-operator-token"], operatorConfig.token)) {
       return reply.code(403).send({ error: "operator_token_required" });
     }
     const body = z.object({
@@ -243,8 +241,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/devlog/generate", {
     schema: { tags: ["Devlog"], summary: "Devlog-Entwurf generieren (operator)" }
   }, async (request, reply) => {
-    const token = (request.headers["x-operator-token"] as string | undefined) ?? "";
-    if (!token || token !== operatorConfig.token || !operatorConfig.token) {
+    if (!operatorTokenMatches(request.headers["x-operator-token"], operatorConfig.token)) {
       return reply.code(403).send({ error: "operator_token_required" });
     }
     const changeSchema = z.object({
@@ -275,10 +272,9 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     schema: { tags: ["Admin"], summary: "Internationalen Promo-Post generieren (operator/admin)" }
   }, async (request, reply) => {
     // Accept operator token OR admin session
-    const opToken = (request.headers["x-operator-token"] as string | undefined) ?? "";
     const sessionToken = getSessionHeader(request.headers["session"]);
     const session = sessionToken ? getSession(sessionToken) : null;
-    const isOperator = opToken && opToken === operatorConfig.token && !!operatorConfig.token;
+    const isOperator = operatorTokenMatches(request.headers["x-operator-token"], operatorConfig.token);
     const isAdminSession = session?.user.username === "jan-philippvieth"; // admin only
     if (!isOperator && !isAdminSession) {
       return reply.code(403).send({ error: "operator_or_admin_required" });
@@ -737,8 +733,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/community/whale-signals/refresh", {
     schema: { tags: ["Community"], summary: "Whale-Signals neu aufbauen (operator)" }
   }, async (request, reply) => {
-    const opToken = (request.headers as Record<string, string>)["x-operator-token"];
-    if (!opToken || opToken !== operatorConfig.token) {
+    if (!operatorTokenMatches(request.headers["x-operator-token"], operatorConfig.token)) {
       return reply.code(403).send({ error: "operator_token_required" });
     }
     try {

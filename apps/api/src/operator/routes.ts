@@ -4,10 +4,7 @@ import { operatorConfig } from "../config.js";
 import { ensureDailyFeePost } from "../chain/steemFeePost.js";
 import { accounts } from "../mockStore.js";
 import { listInvoices } from "../billing/billingStore.js";
-
-function readHeader(value: string | string[] | undefined): string {
-  return Array.isArray(value) ? value[0] ?? "" : value ?? "";
-}
+import { operatorTokenMatches } from "../auth/operatorToken.js";
 
 export async function registerOperatorRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/operator/overview", {
@@ -20,8 +17,7 @@ export async function registerOperatorRoutes(app: FastifyInstance): Promise<void
       });
     }
 
-    const token = readHeader(request.headers["x-operator-token"]);
-    if (token !== operatorConfig.token) {
+    if (!operatorTokenMatches(request.headers["x-operator-token"], operatorConfig.token)) {
       return reply.code(401).send({ error: "unauthorized_operator" });
     }
 
@@ -37,8 +33,7 @@ export async function registerOperatorRoutes(app: FastifyInstance): Promise<void
     if (!operatorConfig.token) {
       return reply.code(503).send({ error: "operator_dashboard_not_configured" });
     }
-    const token = readHeader(request.headers["x-operator-token"]);
-    if (token !== operatorConfig.token) {
+    if (!operatorTokenMatches(request.headers["x-operator-token"], operatorConfig.token)) {
       return reply.code(401).send({ error: "unauthorized_operator" });
     }
 
