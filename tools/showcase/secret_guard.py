@@ -87,20 +87,10 @@ class GuardResult:
         return f"BLOCKED — mögliche Secrets erkannt: {labels}"
 
 def _scan_error(reason: str) -> GuardResult:
-    return GuardResult(
-        safe=False,
-        findings=[SecretFinding(pattern_id="scan-error", label=f"Scan fehlgeschlagen ({reason})")],
-        status="scan-error",
-        reason=reason,
-    )
+    return GuardResult(safe=False, findings=[], status="scan-error", reason=reason)
 
 def _scan_unavailable(reason: str) -> GuardResult:
-    return GuardResult(
-        safe=False,
-        findings=[SecretFinding(pattern_id="scan-unavailable", label=f"Scan nicht verfügbar ({reason})")],
-        status="scan-unavailable",
-        reason=reason,
-    )
+    return GuardResult(safe=False, findings=[], status="scan-unavailable", reason=reason)
 
 def _describe(context: str, exc: BaseException) -> str:
     # Exception messages may echo scanned content, so only the type (and an
