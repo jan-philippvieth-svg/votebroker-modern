@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getDb } from "../db/index.js";
-import { localDateString } from "../utils/timezone.js";
+import { localDateString } from "@votebroker/domain";
 const CONTENT_DIR = (() => {
   if (process.env.VOTEBROKER_CONTENT_DIR) return process.env.VOTEBROKER_CONTENT_DIR;
   const dbPath = process.env.VOTEBROKER_DB_PATH;

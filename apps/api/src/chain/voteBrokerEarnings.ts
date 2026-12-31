@@ -11,7 +11,7 @@
 
 import { createSteemClient } from "./steemBroadcaster.js";
 import { getDb } from "../db/index.js";
-import { localDateString, DEFAULT_TIMEZONE, startOfLocalDay } from "../utils/timezone.js";
+import { localDateString, DEFAULT_TIMEZONE, addDaysToDateString } from "@votebroker/domain";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -202,15 +202,12 @@ export async function fetchVBEarnings(
   }
 
   // ── 5. Build ordered daily array with cumulative SP ───────────────────────
+  const today = localDateString(new Date(), timezone);
   const allDates = [...new Set([
     ...Array.from(perDay.keys()),
     // Fill in zero-vote days if period ≤ 30d (using local day boundaries)
     ...(period === "7d" || period === "30d"
-      ? Array.from({ length: days[period] }, (_, i) => {
-          const todayStart = startOfLocalDay(new Date(), timezone);
-          const d = new Date(todayStart.getTime() - (days[period] - 1 - i) * 86_400_000);
-          return localDateString(d, timezone);
-        })
+      ? Array.from({ length: days[period] }, (_, i) => addDaysToDateString(today, -(days[period] - 1 - i)))
       : []),
   ])].sort();
 

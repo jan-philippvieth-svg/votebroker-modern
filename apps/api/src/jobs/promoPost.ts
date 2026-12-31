@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { localDateString } from "../utils/timezone.js";
+import { localDateString } from "@votebroker/domain";
 
 const execFileAsync = promisify(execFile);
 

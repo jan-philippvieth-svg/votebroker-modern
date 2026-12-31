@@ -134,14 +134,22 @@ Frontend zeigt: `🚫 Blocked: TODO, PLACEHOLDER`
 **Eingeführt:** Commit `6316408`
 
 **Betroffene Dateien:**
-- `tools/showcase/capture_story.py` — DOM-Scan vor jedem Screenshot
+- `tools/showcase/secret_guard.py` — Muster (`_PATTERNS`), Scanner und Standalone-CLI (`python3 tools/showcase/secret_guard.py`, scannt Screenshots per OCR und Markdown/JSON/TXT)
+- `tools/showcase/capture.py`, `tools/showcase/capture_story.py` — DOM-Scan vor jedem Screenshot
 
 **Wie es funktioniert:**
-```python
-SECRET_PATTERNS = [r'session=', r'token=', r'Bearer ', r'private_key', ...]
-# Scannt DOM-Text vor dem Screenshot
-# Bricht ab wenn Muster gefunden → kein Screenshot mit Secrets
-```
+- Text (DOM, Datei, OCR-Ergebnis) wird gegen `_PATTERNS` geprüft; gefundene Werte werden nie ausgegeben.
+- **Fail-closed:** Was nicht vollständig gescannt werden konnte, gilt als nicht sicher und blockiert:
+  - `scan-error` — DOM/Datei nicht lesbar oder OCR wirft einen Fehler
+  - `scan-unavailable` — OCR fehlt (`pytesseract`/`Pillow` nicht installiert oder `tesseract`-Binary nicht gefunden)
+  - `secrets-found` — ein Muster hat angeschlagen
+- Die Capture-Skripte speichern bei jedem Block keinen Screenshot; die CLI endet mit Exit-Code 1.
+
+**OCR-Voraussetzungen:** `pip install pytesseract pillow` plus das `tesseract`-Binary (z.B. `apt install tesseract-ocr`).
+
+**Opt-out (standardmäßig aus):** `SECRET_GUARD_ALLOW_MISSING_OCR=1` lässt *nur* Bilder durch, die mangels OCR nicht gescannt werden konnten. Jede solche Datei wird auf stderr gewarnt und in der CLI als „nicht gescannt“ gelistet. `scan-error`, Textdateien und DOM-Scans bleiben immer blockierend.
+
+**Tests:** `python3 -m unittest discover -s tools/showcase -p "test_*.py"`
 
 ---
 

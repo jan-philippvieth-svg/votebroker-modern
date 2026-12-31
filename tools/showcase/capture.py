@@ -23,7 +23,7 @@ import sys, os, json
 from datetime import datetime
 from pathlib import Path
 from playwright.sync_api import sync_playwright, Page
-from secret_guard import scan_text, GuardResult
+from secret_guard import scan_text_source, GuardResult
 
 # ── Konfiguration — kein Secret im Code ───────────────────────────────────────
 
@@ -70,18 +70,13 @@ SESSION_OBJ = {
 
 def _dom_secret_check(page: Page, name: str) -> GuardResult:
     """Extract visible DOM text and scan for secrets before taking screenshot."""
-    try:
-        text = page.evaluate("document.body?.innerText ?? ''")
-        return scan_text(str(text))
-    except Exception:
-        return GuardResult(safe=True, findings=[])
+    return scan_text_source(lambda: page.evaluate("document.body?.innerText ?? ''"), name)
 
 def shot(page: Page, name: str) -> Path | None:
     """Takes screenshot after Secret-Guard DOM scan. Returns None if blocked."""
     guard = _dom_secret_check(page, name)
     if not guard.safe:
-        labels = ", ".join(f.label for f in guard.findings)
-        print(f"  ⛔  {name}.png BLOCKIERT — mögliche Secrets erkannt: {labels}")
+        print(f"  ⛔  {name}.png {guard.summary()}")
         print(f"      Datei NICHT gespeichert.")
         return None
 

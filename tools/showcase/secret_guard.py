@@ -2,14 +2,21 @@
 VoteBroker Secret Guard
 ========================
 Scannt Text (DOM, OCR, Markdown) auf Secrets/Tokens/Keys.
-Wird von capture.py (vor jedem Screenshot) und als Standalone-Scanner verwendet.
+Wird von capture.py und capture_story.py (vor jedem Screenshot) und als
+Standalone-Scanner verwendet.
+
+Fail-closed: Eine Datei, die nicht vollständig gescannt werden konnte, ist nicht
+sicher (Status "scan-unavailable" oder "scan-error").
 
 Niemals wird ein gefundener Secret-Wert geloggt oder ausgegeben.
 """
 
+import os
 import re
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable, Literal
 
 # ── Secret-Muster ──────────────────────────────────────────────────────────────
 # Reihenfolge: spezifisch zuerst, generisch zuletzt.
@@ -50,21 +57,48 @@ def _is_whitelisted(value: str) -> bool:
 
 # ── Result-Typen ───────────────────────────────────────────────────────────────
 
+# Opt-out (nur "1" aktiviert): fehlendes OCR lässt Bilder ungescannt durch, mit Warnung.
+ALLOW_MISSING_OCR_ENV = "SECRET_GUARD_ALLOW_MISSING_OCR"
+
 @dataclass
 class SecretFinding:
     pattern_id: str
     label:      str
     # NOTE: never expose the matched value here
 
+Status = Literal["clean", "secrets-found", "scan-unavailable", "scan-error"]
+
 @dataclass
 class GuardResult:
     safe:     bool
     findings: list[SecretFinding]
+    status:   Status = "clean"
+    reason:   str | None = None
 
     def summary(self) -> str:
+        if self.status == "scan-unavailable" and self.safe:
+            return f"WARNUNG — nicht gescannt ({ALLOW_MISSING_OCR_ENV}=1): {self.reason}"
         if self.safe: return "OK"
+        if self.status == "scan-unavailable":
+            return f"BLOCKED — Scan nicht verfügbar: {self.reason}"
+        if self.status == "scan-error":
+            return f"BLOCKED — Scan fehlgeschlagen: {self.reason}"
         labels = ", ".join(f.label for f in self.findings)
         return f"BLOCKED — mögliche Secrets erkannt: {labels}"
+
+def _scan_error(reason: str) -> GuardResult:
+    return GuardResult(safe=False, findings=[], status="scan-error", reason=reason)
+
+def _scan_unavailable(reason: str) -> GuardResult:
+    return GuardResult(safe=False, findings=[], status="scan-unavailable", reason=reason)
+
+def _describe(context: str, exc: BaseException) -> str:
+    # Exception messages may echo scanned content, so only the type (and an
+    # OSError's strerror) ever reaches output.
+    detail = type(exc).__name__
+    if isinstance(exc, OSError) and exc.strerror:
+        detail += f": {exc.strerror}"
+    return f"{context}: {detail}"
 
 # ── Haupt-Scan-Funktion ────────────────────────────────────────────────────────
 
@@ -82,39 +116,61 @@ def scan_text(text: str) -> GuardResult:
         findings.append(SecretFinding(pattern_id=pid, label=label))
         seen_ids.add(pid)
 
-    return GuardResult(safe=len(findings) == 0, findings=findings)
+    if findings:
+        return GuardResult(safe=False, findings=findings, status="secrets-found")
+    return GuardResult(safe=True, findings=[])
+
+def scan_text_source(read: Callable[[], object], source: str) -> GuardResult:
+    """Liest Text über `read` (z.B. DOM-Text) und scannt ihn. Lesefehler blockieren."""
+    try:
+        text = read()
+    except Exception as exc:
+        return _scan_error(_describe(f"{source} nicht lesbar", exc))
+    return scan_text(str(text))
 
 def scan_file_text(path: Path) -> GuardResult:
-    """Scannt eine Textdatei (Markdown, JSON, etc.)."""
-    try:
-        return scan_text(path.read_text(encoding="utf-8", errors="ignore"))
-    except Exception:
-        return GuardResult(safe=True, findings=[])
+    """Scannt eine Textdatei (Markdown, JSON, etc.). Lesefehler blockieren."""
+    return scan_text_source(lambda: path.read_text(encoding="utf-8", errors="ignore"), path.name)
 
-# ── OCR-Scan (optional, benötigt pytesseract) ─────────────────────────────────
+# ── OCR-Scan (benötigt pytesseract, Pillow und das tesseract-Binary) ──────────
+
+def _ocr_unavailable(path: Path, reason: str) -> GuardResult:
+    result = _scan_unavailable(reason)
+    if os.environ.get(ALLOW_MISSING_OCR_ENV) == "1":
+        print(f"  ⚠  {path.name}: OCR nicht verfügbar, Bild NICHT gescannt "
+              f"({ALLOW_MISSING_OCR_ENV}=1): {reason}", file=sys.stderr)
+        result.safe = True
+    return result
 
 def scan_image_ocr(path: Path) -> GuardResult:
     """
-    Versucht OCR via pytesseract. Gibt GuardResult(safe=True) zurück
-    wenn pytesseract nicht installiert ist.
+    Scannt ein Bild per OCR via pytesseract.
+    Fehlt OCR, ist das Ergebnis "scan-unavailable" (blockiert, außer mit
+    SECRET_GUARD_ALLOW_MISSING_OCR=1); jeder andere Fehler ist "scan-error".
     """
     try:
         import pytesseract  # type: ignore
         from PIL import Image
-        text = pytesseract.image_to_string(Image.open(path))
-        return scan_text(text)
     except ImportError:
-        return GuardResult(safe=True, findings=[])
-    except Exception:
-        return GuardResult(safe=True, findings=[])
+        return _ocr_unavailable(path, "pytesseract/Pillow nicht installiert")
+    try:
+        text = pytesseract.image_to_string(Image.open(path))
+    except Exception as exc:
+        # pytesseract raises this when the tesseract binary is missing; matched
+        # by name so a stub pytesseract without the class still works.
+        if type(exc).__name__ == "TesseractNotFoundError":
+            return _ocr_unavailable(path, "tesseract-Binary nicht gefunden")
+        return _scan_error(_describe(f"OCR von {path.name} fehlgeschlagen", exc))
+    return scan_text(text)
 
 # ── Batch-Scanner ──────────────────────────────────────────────────────────────
 
 @dataclass
 class BatchResult:
-    total:   int
-    blocked: list[tuple[Path, GuardResult]]
-    clean:   int
+    total:     int
+    blocked:   list[tuple[Path, GuardResult]]
+    clean:     int
+    unscanned: list[tuple[Path, GuardResult]] = field(default_factory=list)
 
     @property
     def has_issues(self) -> bool:
@@ -128,6 +184,7 @@ def scan_directory(directory: Path, suffixes: set[str] | None = None) -> BatchRe
     suffixes = suffixes or {".png", ".md", ".json", ".txt"}
     files = [f for f in directory.rglob("*") if f.is_file() and f.suffix in suffixes]
     blocked: list[tuple[Path, GuardResult]] = []
+    unscanned: list[tuple[Path, GuardResult]] = []
 
     for f in files:
         if f.suffix == ".png":
@@ -136,8 +193,11 @@ def scan_directory(directory: Path, suffixes: set[str] | None = None) -> BatchRe
             result = scan_file_text(f)
         if not result.safe:
             blocked.append((f, result))
+        elif result.status != "clean":
+            unscanned.append((f, result))
 
-    return BatchResult(total=len(files), blocked=blocked, clean=len(files) - len(blocked))
+    return BatchResult(total=len(files), blocked=blocked,
+                       clean=len(files) - len(blocked) - len(unscanned), unscanned=unscanned)
 
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
@@ -163,9 +223,10 @@ if __name__ == "__main__":
         result = scan_directory(d)
         print(f"  {result.total} Dateien geprüft, {result.clean} sauber")
         for path, res in result.blocked:
-            labels = ", ".join(f.label for f in res.findings)
-            print(f"  ⛔  {path.name}  → {labels}")
+            print(f"  ⛔  {path.name}  → {res.summary()}")
             any_issues = True
+        for path, res in result.unscanned:
+            print(f"  ⚠  {path.name}  → {res.summary()}")
 
     if any_issues:
         print("\n⛔  SECRET-GUARD: Probleme gefunden — Details siehe oben.")

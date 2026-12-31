@@ -1,9 +1,10 @@
-import { analyzeCurationHistory } from "@votebroker/domain";
+import { analyzeCurationHistory, utcOffsetMinutes } from "@votebroker/domain";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { fetchVoteHistory } from "../chain/voteHistory.js";
 import { fetchRecentPostsWithVotes, fetchRecentPostsDebug, type PostOpportunity } from "../chain/recentPosts.js";
+import { operatorTokenMatches } from "../auth/operatorToken.js";
 import { getSession } from "../auth/sessionStore.js";
 import { getGrowthData } from "./growthService.js";
 import { getDb } from "../db/index.js";
@@ -14,7 +15,6 @@ import {
   COPILOT_MIN_USER_WEIGHT_BPS, COPILOT_MAX_USER_FLOOR_BPS,
 } from "../settings/settingsStore.js";
 import { hasConsent } from "../consent/consentStore.js";
-import { utcOffsetMinutes } from "../utils/timezone.js";
 import { getPostCacheMetrics } from "../chain/postCache.js";
 import { createRateLimiter } from "../middleware/rateLimit.js";
 import { vpCostPct } from "./budgetMath.js";
@@ -736,8 +736,7 @@ export async function registerCurationRoutes(app: FastifyInstance): Promise<void
   app.post("/api/me/vote-outcomes/rebuild", {
     schema: { tags: ["Account"], summary: "Globale Vote-Outcomes neu aufbauen", security: [{ sessionToken: [] }] }
   }, async (request, reply) => {
-    const opToken = (request.headers as Record<string, string>)["x-operator-token"];
-    const isOperator = opToken && opToken === operatorConfig.token && !!operatorConfig.token;
+    const isOperator = operatorTokenMatches(request.headers["x-operator-token"], operatorConfig.token);
 
     const sessionToken = (request.headers as Record<string, string>)["session"];
     const session = sessionToken ? getSession(sessionToken) : null;

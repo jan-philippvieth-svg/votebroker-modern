@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Users, Dna, Target, Bot, type LucideIcon } from "lucide-react";
-import { todayString, startOfLocalDay, localDateString } from "../utils/timezone";
+import { todayString, localDateString, addDaysToDateString } from "@votebroker/domain";
 import type {
   AuthSession, CurationProfile, DailyEarnings, DailyHistoryPoint, DailyHistoryResult,
   DailyHistorySummary, GrowthAnalytics, GrowthBucket, GrowthData, OpportunitiesMeta,
@@ -108,11 +108,8 @@ function sortRules(r: StrategyRuleLite[]) {
 }
 function votesPerDay7(votes: RecentVote[], tz?: string): Array<{ short: string; count: number }> {
   const result: Record<string, number> = {};
-  const todayStart = startOfLocalDay(new Date(), tz);
-  for (let i = 6; i >= 0; i--) {
-    const d = new Date(todayStart.getTime() - i * 86_400_000);
-    result[localDateString(d, tz)] = 0;
-  }
+  const today = todayString(tz);
+  for (let i = 6; i >= 0; i--) result[addDaysToDateString(today, -i)] = 0;
   for (const v of votes) {
     const day = localDateString(new Date(v.votedAt), tz);
     if (day in result) result[day]++;

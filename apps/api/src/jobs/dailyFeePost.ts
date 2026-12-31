@@ -3,7 +3,7 @@ import { getDb } from "../db/index.js";
 import { ensureDailyFeePost } from "../chain/steemFeePost.js";
 import { writeAuditEvent } from "../audit/auditLog.js";
 import { broadcastConfig } from "../config.js";
-import { localDateString } from "../utils/timezone.js";
+import { localDateString } from "@votebroker/domain";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
