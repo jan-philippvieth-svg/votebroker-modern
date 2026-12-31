@@ -20,7 +20,7 @@ from typing import Optional
 import yaml
 from PIL import Image, ImageDraw, ImageFont
 from playwright.sync_api import sync_playwright, Page
-from secret_guard import scan_text
+from secret_guard import scan_text_source
 
 # ── Konfiguration ──────────────────────────────────────────────────────────────
 
@@ -388,16 +388,10 @@ def main():
                     res.warnings.append(f"Ready-Check fehlgeschlagen: '{ready_text}'")
 
             # 4. Secret-Guard
-            dom_text = ""
-            try:
-                dom_text = str(page.evaluate("document.body?.innerText ?? ''"))
-            except Exception:
-                pass
-            guard = scan_text(dom_text)
+            guard = scan_text_source(lambda: page.evaluate("document.body?.innerText ?? ''"), filename)
             if not guard.safe:
-                labels = ", ".join(f.label for f in guard.findings)
-                print(f"   ⛔  BLOCKIERT — Secrets erkannt: {labels}")
-                res.warnings.append(f"Blockiert: {labels}")
+                print(f"   ⛔  {guard.summary()}")
+                res.warnings.append(f"Blockiert: {guard.summary()}")
                 continue
 
             # 5. Screenshot
