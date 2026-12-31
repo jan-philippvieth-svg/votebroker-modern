@@ -1,4 +1,4 @@
-import { analyzeCurationHistory } from "@votebroker/domain";
+import { analyzeCurationHistory, utcOffsetMinutes } from "@votebroker/domain";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
@@ -14,7 +14,6 @@ import {
   COPILOT_MIN_USER_WEIGHT_BPS, COPILOT_MAX_USER_FLOOR_BPS,
 } from "../settings/settingsStore.js";
 import { hasConsent } from "../consent/consentStore.js";
-import { utcOffsetMinutes } from "../utils/timezone.js";
 import { getPostCacheMetrics } from "../chain/postCache.js";
 import { createRateLimiter } from "../middleware/rateLimit.js";
 import { vpCostPct } from "./budgetMath.js";

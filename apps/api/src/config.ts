@@ -1,6 +1,6 @@
 import type { FeePolicy } from "@votebroker/domain";
 
-export { DEFAULT_TIMEZONE } from "./utils/timezone.js";
+export { DEFAULT_TIMEZONE } from "@votebroker/domain";
 
 export const feePolicy: FeePolicy = {
   feeBps: Number(process.env.VOTEBROKER_FEE_BPS ?? 300),

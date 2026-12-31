@@ -1,5 +1,5 @@
 import { getDb } from "../db/index.js";
-import { todayString, yesterdayString, utcOffsetMinutes, DEFAULT_TIMEZONE, startOfLocalDay, localDateString } from "../utils/timezone.js";
+import { todayString, yesterdayString, utcOffsetMinutes, DEFAULT_TIMEZONE, addDaysToDateString } from "@votebroker/domain";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -41,10 +41,9 @@ export function getGrowthData(username: string, period: "30d" | "90d" | "all", t
   const today  = todayString(timezone);
   const offsetMin = utcOffsetMinutes(timezone);
 
-  const todayStartMs = startOfLocalDay(new Date(), timezone).getTime();
   const cutoff: Record<string, string> = {
-    "30d": localDateString(new Date(todayStartMs -  29 * 86_400_000), timezone),
-    "90d": localDateString(new Date(todayStartMs -  89 * 86_400_000), timezone),
+    "30d": addDaysToDateString(today, -29),
+    "90d": addDaysToDateString(today, -89),
     "all": "2000-01-01",
   };
   const since = cutoff[period];

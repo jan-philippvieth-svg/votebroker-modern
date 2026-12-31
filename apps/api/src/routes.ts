@@ -1,6 +1,7 @@
 import {
   assessFeeVote,
   summarizeCommunityPool,
+  todayBoundsUtc,
 } from "@votebroker/domain";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -27,7 +28,6 @@ import { fetchPendingCuration } from "./chain/steemPendingCuration.js";
 import { getAccount, getCommunityPool, saveAccount } from "./mockStore.js";
 import { getInvoice, listInvoices, saveInvoice, saveBillingAccount, loadBillingAccount } from "./billing/billingStore.js";
 import { voteBrokerWorkflow } from "./workflows.js";
-import { todayBoundsUtc } from "./utils/timezone.js";
 import { getUserTimezone, getUserCurationModel } from "./settings/settingsStore.js";
 
 const quoteSchema = z.object({

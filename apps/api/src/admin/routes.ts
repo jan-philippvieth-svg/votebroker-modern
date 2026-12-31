@@ -7,7 +7,7 @@ import { getDb, getDbPath } from "../db/index.js";
 import { getAuditStats, getRecentAuditEvents } from "../audit/auditLog.js";
 import { getRecentFeePostLog, getLastFeePostRun, runDailyFeePost } from "../jobs/dailyFeePost.js";
 import { broadcastConfig, steemNetworkConfig } from "../config.js";
-import { todayBoundsUtc } from "../utils/timezone.js";
+import { todayBoundsUtc } from "@votebroker/domain";
 import { createSteemClient } from "../chain/steemBroadcaster.js";
 import { getPostCacheMetrics, resetPostCacheMetrics } from "../chain/postCache.js";
 import { getPostScannerStats } from "../jobs/postScannerJob.js";

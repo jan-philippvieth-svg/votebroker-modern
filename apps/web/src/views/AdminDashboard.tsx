@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { todayString } from "../utils/timezone";
+import { todayString } from "@votebroker/domain";
 import {
   captureScreenshots, ContentValidationError, deleteDraft, editDraftContent, fixScreenshotUrls,
   generateDevlogContent, generatePromoPost, getAdminCockpit, getContentDrafts, getContentPreview,

@@ -1,5 +1,5 @@
 import { getDb } from "../db/index.js";
-import { DEFAULT_TIMEZONE } from "../utils/timezone.js";
+import { DEFAULT_TIMEZONE } from "@votebroker/domain";
 import { copilotConfig } from "../config.js";
 
 // Curation reward estimation model.
