@@ -7,17 +7,17 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsx watch src/server.ts",
     "start": "node dist/server.js",
-    "test": "tsc -p tsconfig.json && node --test dist/auth/*.test.js dist/chain/*.test.js dist/curation/*.test.js dist/jobs/*.test.js dist/settings/*.test.js",
+    "test": "tsc -p tsconfig.json && node --test dist/app.test.js dist/auth/*.test.js dist/chain/*.test.js dist/curation/*.test.js dist/jobs/*.test.js dist/settings/*.test.js",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@fastify/cors": "^9.0.1",
-    "@fastify/swagger": "^8.15.0",
-    "@fastify/swagger-ui": "^4.2.0",
+    "@fastify/cors": "^11.4.3",
+    "@fastify/swagger": "^9.10.0",
+    "@fastify/swagger-ui": "^6.1.5",
     "@votebroker/domain": "file:../../packages/domain",
     "better-sqlite3": "^11.10.0",
     "dsteem": "^0.11.3",
-    "fastify": "^4.28.1",
+    "fastify": "^5.12.10",
     "zod": "^3.23.8",
     "zod-to-json-schema": "^3.25.2"
   },

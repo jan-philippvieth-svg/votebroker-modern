@@ -1,16 +1,7 @@
-import cors from "@fastify/cors";
-import swagger from "@fastify/swagger";
-import swaggerUi from "@fastify/swagger-ui";
-import Fastify from "fastify";
-import { registerAuthRoutes } from "./auth/routes.js";
-import { registerConsentRoutes } from "./consent/routes.js";
-import { registerCurationRoutes, registerUserSettingsRoutes, registerCopilotActivityRoute } from "./curation/routes.js";
+import { buildApp } from "./app.js";
 import { getDb } from "./db/index.js";
 import { syncPostOutcomesFromGvo } from "./chain/postOutcomes.js";
 import { backfillModelPredictions } from "./chain/modelPredictions.js";
-import { registerOperatorRoutes } from "./operator/routes.js";
-import { registerRoutes, registerTodayVotesRoute } from "./routes.js";
-import { registerAdminRoutes } from "./admin/routes.js";
 import { startDailyFeePostScheduler, runDailyFeePost } from "./jobs/dailyFeePost.js";
 import { startDailyDevlogScheduler, generateDevlogDraft } from "./jobs/dailyDevlog.js";
 import { startVpSampler } from "./jobs/vpSampler.js";
@@ -29,58 +20,11 @@ import { startGrowthSnapshotSampler } from "./jobs/growthSnapshotSampler.js";
 import { startRetention } from "./jobs/retentionJob.js";
 import { startWhaleHistoryScanner } from "./chain/whaleHistoryScanner.js";
 import { startPostScanner } from "./jobs/postScannerJob.js";
-import { registerContentRoutes } from "./admin/contentRoutes.js";
-import { registerStrategyRoutes } from "./strategy/routes.js";
 
 // Initialize DB on startup (creates tables, prunes expired sessions)
 getDb();
 
-const app = Fastify({
-  logger: true,
-  // Fronted by Caddy — trust X-Forwarded-* so request.ip is the real client IP.
-  // Required for per-IP rate limiting to work (otherwise every request looks
-  // like it comes from the reverse proxy).
-  trustProxy: true
-});
-
-await app.register(cors, {
-  origin: true
-});
-
-await app.register(swagger, {
-  openapi: {
-    info: {
-      title: "VoteBroker API",
-      description: "VoteBroker Curation Management API",
-      version: "0.1.0",
-    },
-    components: {
-      securitySchemes: {
-        sessionToken: {
-          type: "apiKey",
-          in: "header",
-          name: "session",
-        },
-      },
-    },
-  },
-});
-
-await app.register(swaggerUi, {
-  routePrefix: "/api/docs",
-  uiConfig: { docExpansion: "list" },
-});
-await registerAuthRoutes(app);
-await registerConsentRoutes(app);
-await registerCurationRoutes(app);
-registerUserSettingsRoutes(app);
-registerCopilotActivityRoute(app);
-await registerOperatorRoutes(app);
-await registerAdminRoutes(app);
-await registerContentRoutes(app);
-await registerStrategyRoutes(app);
-await registerRoutes(app);
-registerTodayVotesRoute(app);
+const app = await buildApp({ logger: true });
 
 const port = Number(process.env.PORT ?? 3000);
 const host = process.env.HOST ?? "0.0.0.0";
