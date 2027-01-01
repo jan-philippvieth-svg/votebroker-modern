@@ -47,7 +47,7 @@ const strategyRuleSchema = z.object({
   maxWeightPct:      z.number().min(0).max(100).default(100),
   minWeightPct:      z.number().min(0).max(100).default(0),
   enabled:           z.boolean(),
-  selectionReasons:  z.array(z.string()).optional().default([]),
+  selectionReasons:  z.array(z.string().max(100)).max(20).optional().default([]),
 });
 
 const constraintsSchema = z.object({
