@@ -120,7 +120,7 @@ Analytics → verbesserte Timing-Empfehlungen
 | Schicht | Technologie |
 |---------|-------------|
 | Sprache | TypeScript |
-| Runtime | Node.js 20+ |
+| Runtime | Node.js 20.19+ |
 | API | Fastify, Zod |
 | Frontend | React, Vite |
 | Datenbank | SQLite (better-sqlite3, persistent) |
