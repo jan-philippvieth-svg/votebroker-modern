@@ -16,6 +16,11 @@
     "typecheck": "npm run typecheck -w @votebroker/domain && npm run typecheck -w @votebroker/api && npm run typecheck -w @votebroker/web",
     "devlog:today": "node scripts/devlog-today.js"
   },
+  "overrides": {
+    "@fastify/static": {
+      "glob": "^15.0.14"
+    }
+  },
   "engines": {
     "node": ">=20.11"
   },

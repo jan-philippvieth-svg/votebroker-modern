@@ -21,7 +21,9 @@ export async function buildApp(options: { logger: boolean }): Promise<FastifyIns
   });
 
   await app.register(cors, {
-    origin: true
+    origin: true,
+    // @fastify/cors 10+ defaults to GET,HEAD,POST; the API also serves PUT/PATCH/DELETE routes.
+    methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE"]
   });
 
   await app.register(swagger, {
