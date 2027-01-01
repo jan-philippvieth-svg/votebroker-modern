@@ -37,10 +37,6 @@ dsteem@0.11.3
 
 `core-js@2` is deprecated. In this project it is a transitive server-side dependency of `dsteem`; it is not shipped in the Vite web bundle. The current runtime exposure is therefore limited to the API container.
 
-`npm audit --omit=dev` could not be completed in this workspace because the npm audit endpoint returned an error. Before production launch, run this on the deployment machine:
-
-```bash
-npm audit --omit=dev
-```
+The remaining `npm audit --omit=dev` findings for this chain (elliptic via `secp256k1`) and how to check whether the image signs with the native binding or the elliptic fallback are documented in [security/dependency-risks.md](security/dependency-risks.md).
 
 If runtime vulnerabilities are reported for `dsteem` or its cryptographic dependencies, prefer replacing the broadcaster with a maintained Steem-compatible signing library or a minimal audited RPC signer rather than exposing the optional token fallback as the default.
